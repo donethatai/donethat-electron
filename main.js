@@ -988,14 +988,23 @@ function enqueueDeepLinkToken(token) {
 function tryDeliverDeepLinkToken() {
   try {
     if (!pendingDeepLinkToken) return;
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (!rendererReadyForAuth) return;
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      log.info('[auth] Sign-in token queued: no main window');
+      return;
+    }
+    if (!rendererReadyForAuth) {
+      log.info('[auth] Sign-in token queued: renderer not ready');
+      return;
+    }
 
     const token = pendingDeepLinkToken;
     pendingDeepLinkToken = null;
     // Briefly suppress webview reloads to avoid interrupting auth UI
     try { suppressWebviewReloadUntil = Date.now() + 30000; } catch (_) {}
-    try { mainWindow.webContents.send('firebase-custom-token', token); } catch (e) { log.warn('Failed to send firebase-custom-token to renderer:', e); }
+    try {
+      mainWindow.webContents.send('firebase-custom-token', token);
+      log.info('[auth] Sign-in token delivered to renderer');
+    } catch (e) { log.warn('Failed to send firebase-custom-token to renderer:', e); }
   } catch (e) {
     log.error('Error in tryDeliverDeepLinkToken:', e);
   }
@@ -1451,10 +1460,38 @@ function notifyManualLinuxUpdate(info) {
   }
 }
 
+// Restarting is the recovery the sign-in watchdog offers when sign-in stalls.
+function relaunchApp(reason) {
+  log.info('[app] Relaunching', { reason });
+  app.isQuitting = true;
+  app.relaunch();
+  app.quit();
+}
+
+const AUTH_STEP_FIELDS = new Set(['source', 'method', 'stage', 'online', 'signedIn', 'code', 'ms']);
+
+// Renderer sign-in steps, logged here so they land in main.log. Only known,
+// non-identifying fields are kept.
+function logAuthStep(payload) {
+  const step = typeof payload?.step === 'string' ? payload.step.slice(0, 40) : 'unknown';
+  const fields = {};
+  for (const [key, value] of Object.entries(payload?.fields || {})) {
+    if (!AUTH_STEP_FIELDS.has(key)) continue;
+    if (typeof value === 'boolean' || typeof value === 'number') fields[key] = value;
+    if (typeof value === 'string') fields[key] = value.slice(0, 80);
+  }
+  log.info(`[auth] ${step}`, fields);
+}
+
 function dispatchNotificationAction(action) {
   const channel = action && action.channel;
   const payload = action && action.payload;
   if (!channel) return;
+
+  if (channel === 'app:relaunch') {
+    relaunchApp('notification');
+    return;
+  }
 
   if (channel === 'resumeRecording') {
     if (stateManager?.isManualPauseAllowed && !stateManager.isManualPauseAllowed()) {
@@ -2171,6 +2208,14 @@ app.whenReady().then(async () => {
       rendererReadyForAuth = true;
       tryDeliverDeepLinkToken();
     } catch (e) {}
+  });
+
+  ipcMain.on('auth:step', (_event, payload) => {
+    try { logAuthStep(payload); } catch (_) {}
+  });
+
+  ipcMain.on('app:relaunch', () => {
+    relaunchApp('renderer');
   });
 
   ipcMain.on('telemetry:signal', (_event, payload = {}) => {

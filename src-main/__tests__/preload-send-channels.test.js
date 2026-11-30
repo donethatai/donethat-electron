@@ -29,10 +29,17 @@ describe('preload send channel allowlist', () => {
   test.each([
     'src/settings.js',
     'src/chat.js',
-    'src/app-state.js'
+    'src/app-state.js',
+    'src/auth.js'
   ])('every channel %s sends on is allowlisted', (relativePath) => {
     const missing = readSentChannels(relativePath).filter((c) => !allowed.has(c));
     expect(missing).toEqual([]);
+  });
+
+  test('sign-in recovery channels are allowlisted', () => {
+    // The stall banner's Restart action is sent from notify.js by channel name.
+    expect(allowed.has('app:relaunch')).toBe(true);
+    expect(readSentChannels('src/auth.js')).toContain('auth:step');
   });
 
   test('updateHoliday is allowlisted', () => {

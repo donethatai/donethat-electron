@@ -287,106 +287,233 @@ async function refreshAuthToken() {
   }
 }
 
-// Update the auth state listener
-onAuthStateChanged(auth, async (user) => {
-  try {
-    if (user) {
-      // Reset retry count on successful auth
-      retryCount = 0;
-      // Hide any error notifications
-      hideModal();
-      // Signed in another way (e.g. email) while a Google browser sign-in was pending
-      cancelGoogleSignIn();
+// Firebase only fires onAuthStateChanged when the signed-in uid changes. Signing in
+// again as the user it already holds (e.g. after the token fetch failed offline at
+// startup) fires nothing, so every sign-in path also calls completeSignIn directly.
+const SIGN_IN_STALL_MS = 90 * 1000;
+const SIGN_IN_TOKEN_RETRY_MS = 60 * 1000;
+const MAX_TOKEN_ATTEMPTS = 6; // waits 1s, 2s, 4s, 8s, 16s between attempts
 
-      // Check if email is verified
-      if (!user.emailVerified) {
-        try {
-          await sendEmailVerification(user);
-          logAnalyticsEvent('verification_email_sent');
-          showBanner("Verification email sent. Please check your inbox.", { title: 'Email Sent' });
-        } catch (error) {
-          showBanner("Error sending verification email: " + error.message, { title: 'Email Error', sticky: true });
-        }
-        await signOut(auth);
-        hideSpinner();
-        navigateToView('signin');
-        return;
+let completedSignInUid = null;
+let signInInFlight = null; // { uid, promise }
+let signInStage = 'idle';
+let signInStallTimer = null;
+let signInStallBannerShown = false;
+let signInTokenRetryTimer = null;
+let signInTokenRetryListener = null;
+let tokenRefreshInterval = null;
+
+function logAuthStep(step, fields = {}) {
+  try { ipcRenderer.send('auth:step', { step, fields }); } catch (_) {}
+}
+
+function isOnline() {
+  return typeof navigator === 'undefined' || navigator.onLine !== false;
+}
+
+function armSignInWatchdog(stage) {
+  signInStage = stage;
+  if (signInStallTimer) clearTimeout(signInStallTimer);
+  signInStallTimer = setTimeout(handleSignInStall, SIGN_IN_STALL_MS);
+}
+
+function disarmSignInWatchdog() {
+  if (signInStallTimer) clearTimeout(signInStallTimer);
+  signInStallTimer = null;
+  signInStage = 'idle';
+}
+
+function handleSignInStall() {
+  signInStallTimer = null;
+  logAuthStep('stalled', { stage: signInStage, online: isOnline() });
+  logAnalyticsEvent('sign_in_stalled', { stage: signInStage });
+  hideSpinner();
+  signInStallBannerShown = true;
+  showBanner("Sign-in didn't finish. Restart DoneThat to try again.", {
+    title: 'Sign In',
+    sticky: true,
+    action: { label: 'Restart', channel: 'app:relaunch', payload: null }
+  });
+}
+
+function cancelSignInTokenRetry() {
+  if (signInTokenRetryTimer) clearTimeout(signInTokenRetryTimer);
+  signInTokenRetryTimer = null;
+  if (signInTokenRetryListener) {
+    try { window.removeEventListener('online', signInTokenRetryListener); } catch (_) {}
+    signInTokenRetryListener = null;
+  }
+}
+
+// Finish signing in the user Firebase already holds once the connection is back,
+// or every minute in case the OS never reported it as gone.
+function scheduleSignInTokenRetry() {
+  cancelSignInTokenRetry();
+  const retry = () => {
+    cancelSignInTokenRetry();
+    if (auth.currentUser) completeSignIn(auth.currentUser, 'token-retry');
+  };
+  signInTokenRetryListener = retry;
+  try { window.addEventListener('online', retry, { once: true }); } catch (_) {}
+  signInTokenRetryTimer = setTimeout(retry, SIGN_IN_TOKEN_RETRY_MS);
+}
+
+async function fetchIdTokenWithRetries(user) {
+  for (let attempt = 1; attempt <= MAX_TOKEN_ATTEMPTS; attempt++) {
+    const current = auth.currentUser;
+    if (!current || current.uid !== user.uid) return null;
+    try {
+      const token = await current.getIdToken();
+      if (token) return token;
+    } catch (error) {
+      if (attempt === MAX_TOKEN_ATTEMPTS) {
+        logAuthStep('token-error', { code: error?.code, online: isOnline() });
+        return null;
       }
-      
-      // User is signed in - add retry mechanism for token retrieval
-      let token = null;
-      let tokenRetries = 0;
-      const maxTokenRetries = 6; // 1s,2s,4s,8s,16s,32s
-      
-      while (!token && tokenRetries < maxTokenRetries) {
-        try {
-          token = await user.getIdToken();
-          if (token) break;
-        } catch (error) {
-          tokenRetries++;
-          if (tokenRetries < maxTokenRetries) {
-            // Wait before retry (1s,2s,4s,8s,16s,32s)
-            await new Promise(resolve => setTimeout(resolve, 1000 * Math.pow(2, tokenRetries - 1)));
-          }
-        }
-      }
-      
-      if (!token) {
-        console.error('Failed to get token after retries');
-        // Don't logout immediately - let the user try again
-        hideSpinner();
-        return;
-      }
-      
-      updateAuthState(true, token);
-      ipcRenderer.send("login", token);
-      
-      // Create overlay window when user signs in
-      ipcRenderer.send("create-overlay-if-needed");
+      await new Promise(resolve => setTimeout(resolve, 1000 * Math.pow(2, attempt - 1)));
+    }
+  }
+  return null;
+}
 
-      // Set user properties for analytics
-      setAnalyticsUserProperties({
-        user_id: user.uid,
-        email_verified: user.emailVerified
-      });
-
-      // Log sign in event
-      logAnalyticsEvent('user_signed_in', {
-        method: user.providerData[0]?.providerId || 'email',
-        email_verified: user.emailVerified
-      });
-
-      // Set up a token refresh interval
-      const refreshInterval = setInterval(async () => {
-        if (auth.currentUser) {
-          await refreshAuthToken();
-        } else {
-          clearInterval(refreshInterval);
-        }
-      }, 45 * 60 * 1000); // Refresh every 45 minutes
-
-      if (loadUserSettingsCallback) {
-        // Keep spinner visible - loadUserSettingsCallback will hide it when done
-        loadUserSettingsCallback();
-        // Do not hide spinner here, let loadUserSettingsCallback handle it
-        return;
-      }
-      
-      // Only hide spinner if loadUserSettingsCallback is not called
-      hideSpinner();
+function startTokenRefreshInterval() {
+  if (tokenRefreshInterval) clearInterval(tokenRefreshInterval);
+  tokenRefreshInterval = setInterval(async () => {
+    if (auth.currentUser) {
+      await refreshAuthToken();
     } else {
-      // User is signed out
-      updateAuthState(false, null);
-      
-      // Reset retry state
-      retryCount = 0;
-      
+      clearInterval(tokenRefreshInterval);
+      tokenRefreshInterval = null;
+    }
+  }, 45 * 60 * 1000); // Refresh every 45 minutes
+}
+
+function completeSignIn(user, source) {
+  if (!user) return Promise.resolve();
+  if (signInInFlight && signInInFlight.uid === user.uid) return signInInFlight.promise;
+  if (completedSignInUid === user.uid && isAuthenticated()) {
+    disarmSignInWatchdog();
+    hideSpinner();
+    return Promise.resolve();
+  }
+  const promise = runSignInCompletion(user, source).finally(() => {
+    if (signInInFlight && signInInFlight.promise === promise) signInInFlight = null;
+  });
+  signInInFlight = { uid: user.uid, promise };
+  return promise;
+}
+
+async function runSignInCompletion(user, source) {
+  const startedAt = Date.now();
+  logAuthStep('completing', { source, online: isOnline() });
+  cancelSignInTokenRetry();
+  armSignInWatchdog('token');
+  try {
+    // Reset retry count on successful auth
+    retryCount = 0;
+    // Hide any error notifications
+    hideModal();
+    // Signed in another way (e.g. email) while a Google browser sign-in was pending
+    cancelGoogleSignIn();
+
+    // Check if email is verified
+    if (!user.emailVerified) {
+      disarmSignInWatchdog();
+      logAuthStep('email-not-verified', { source });
+      try {
+        await sendEmailVerification(user);
+        logAnalyticsEvent('verification_email_sent');
+        showBanner("Verification email sent. Please check your inbox.", { title: 'Email Sent' });
+      } catch (error) {
+        showBanner("Error sending verification email: " + error.message, { title: 'Email Error', sticky: true });
+      }
+      await signOut(auth);
       hideSpinner();
       navigateToView('signin');
-      
-      // Log sign out event
-      logAnalyticsEvent('user_signed_out');
+      return;
     }
+
+    const token = await fetchIdTokenWithRetries(user);
+    if (!token) {
+      disarmSignInWatchdog();
+      hideSpinner();
+      if (auth.currentUser?.uid !== user.uid) return;
+      console.error('Failed to get token after retries');
+      logAuthStep('token-failed', { source, online: isOnline() });
+      // Don't logout - Firebase still holds the user; finish once we can reach it
+      showBanner('Connection issue. Waiting to retry when back online…', { title: 'Network Issue', sticky: false, noFocus: true });
+      scheduleSignInTokenRetry();
+      return;
+    }
+
+    signInStage = 'settings';
+    completedSignInUid = user.uid;
+    updateAuthState(true, token);
+    ipcRenderer.send("login", token);
+
+    // Create overlay window when user signs in
+    ipcRenderer.send("create-overlay-if-needed");
+
+    // Set user properties for analytics
+    setAnalyticsUserProperties({
+      user_id: user.uid,
+      email_verified: user.emailVerified
+    });
+
+    // Log sign in event
+    logAnalyticsEvent('user_signed_in', {
+      method: user.providerData[0]?.providerId || 'email',
+      email_verified: user.emailVerified
+    });
+
+    startTokenRefreshInterval();
+
+    if (loadUserSettingsCallback) {
+      // loadUserSettingsCallback hides the spinner when done
+      await loadUserSettingsCallback();
+    } else {
+      hideSpinner();
+    }
+
+    disarmSignInWatchdog();
+    if (signInStallBannerShown) {
+      signInStallBannerShown = false;
+      hideModal();
+    }
+    logAuthStep('completed', { source, ms: Date.now() - startedAt });
+  } catch (error) {
+    console.error("Auth state change error:", error);
+    logAuthStep('completion-error', { source, stage: signInStage, code: error?.code });
+    disarmSignInWatchdog();
+    hideSpinner();
+    navigateToView('signin');
+  }
+}
+
+// Update the auth state listener
+onAuthStateChanged(auth, async (user) => {
+  logAuthStep('state-changed', { signedIn: !!user });
+  if (user) {
+    await completeSignIn(user, 'auth-state');
+    return;
+  }
+  try {
+    // User is signed out
+    completedSignInUid = null;
+    cancelSignInTokenRetry();
+    disarmSignInWatchdog();
+    if (tokenRefreshInterval) clearInterval(tokenRefreshInterval);
+    tokenRefreshInterval = null;
+    updateAuthState(false, null);
+
+    // Reset retry state
+    retryCount = 0;
+
+    hideSpinner();
+    navigateToView('signin');
+
+    // Log sign out event
+    logAnalyticsEvent('user_signed_out');
   } catch (error) {
     console.error("Auth state change error:", error);
     hideSpinner();
@@ -504,21 +631,27 @@ async function submitMfaCode(code) {
     return;
   }
   showSpinner();
+  armSignInWatchdog('mfa');
   const mfaError = document.getElementById('mfaError');
   if (mfaError) { mfaError.textContent = ''; mfaError.classList.add('hidden'); }
+  let userCredential;
   try {
     const assertion = TotpMultiFactorGenerator.assertionForSignIn(hint.uid, trimmed);
-    await mfaResolver.resolveSignIn(assertion);
+    userCredential = await mfaResolver.resolveSignIn(assertion);
     mfaResolver = null;
     logAnalyticsEvent('mfa_sign_in_success', { factor: 'totp' });
-    hideSpinner();
+    logAuthStep('sign-in-resolved', { method: 'mfa' });
   } catch (err) {
     mfaResolver = null;
+    disarmSignInWatchdog();
     hideSpinner();
+    logAuthStep('sign-in-error', { method: 'mfa', code: err?.code });
     if (typeof navigateToView === 'function') navigateToView('signin');
     logAnalyticsEvent('mfa_sign_in_error', { error_code: err.code, error_message: err.message });
     showBanner(getErrorMessage(err), { title: 'Verification Failed', sticky: false });
+    return;
   }
+  await completeSignIn(userCredential.user, 'mfa');
 }
 
 function cancelMfa() {
@@ -533,6 +666,8 @@ signInForm.addEventListener("submit", (e) => {
     const password = document.getElementById("signInPassword").value;
     
     showSpinner();
+    logAuthStep('sign-in-started', { method: 'password', online: isOnline() });
+    armSignInWatchdog('password');
     signInWithEmailAndPassword(auth, email, password)
       .then((userCredential) => {
         // Delay clearing input fields to give password managers time to save
@@ -540,8 +675,12 @@ signInForm.addEventListener("submit", (e) => {
           document.getElementById("signInEmail").value = "";
           document.getElementById("signInPassword").value = "";
         }, 1000);
+        logAuthStep('sign-in-resolved', { method: 'password' });
+        return completeSignIn(userCredential.user, 'password');
       })
       .catch((error) => {
+        disarmSignInWatchdog();
+        logAuthStep('sign-in-error', { method: 'password', code: error?.code });
         if (error.code === 'auth/multi-factor-auth-required') {
           handleMfaRequired(error);
           return;
@@ -741,12 +880,17 @@ signInForm.addEventListener("submit", (e) => {
     ipcRenderer.send('focus-app-window');
     setGoogleSignInState('idle');
     showSpinner();
+    logAuthStep('sign-in-started', { method: 'google', online: isOnline() });
+    armSignInWatchdog('google');
     signInWithCustomToken(auth, token)
       .then((userCredential) => {
         logAnalyticsEvent('google_sign_in_success');
-        hideSpinner();
+        logAuthStep('sign-in-resolved', { method: 'google' });
+        return completeSignIn(userCredential.user, 'google');
       })
       .catch((error) => {
+        disarmSignInWatchdog();
+        logAuthStep('sign-in-error', { method: 'google', code: error?.code });
         if (error.code === 'auth/multi-factor-auth-required') {
           handleMfaRequired(error);
           return;
