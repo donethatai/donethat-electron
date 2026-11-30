@@ -296,6 +296,9 @@ const MAX_TOKEN_ATTEMPTS = 6; // waits 1s, 2s, 4s, 8s, 16s between attempts
 
 let completedSignInUid = null;
 let signInInFlight = null; // { uid, promise }
+// Bumped on every sign-out so a completion still running from the previous
+// session can neither be reused nor change state for the next one.
+let authSessionGeneration = 0;
 let signInStage = 'idle';
 let signInStallTimer = null;
 let signInStallBannerShown = false;
@@ -405,6 +408,8 @@ function completeSignIn(user, source) {
 
 async function runSignInCompletion(user, source) {
   const startedAt = Date.now();
+  const generation = authSessionGeneration;
+  const isStale = () => generation !== authSessionGeneration;
   logAuthStep('completing', { source, online: isOnline() });
   cancelSignInTokenRetry();
   armSignInWatchdog('token');
@@ -434,6 +439,7 @@ async function runSignInCompletion(user, source) {
     }
 
     const token = await fetchIdTokenWithRetries(user);
+    if (isStale()) return;
     if (!token) {
       disarmSignInWatchdog();
       hideSpinner();
@@ -474,6 +480,7 @@ async function runSignInCompletion(user, source) {
     } else {
       hideSpinner();
     }
+    if (isStale()) return;
 
     disarmSignInWatchdog();
     if (signInStallBannerShown) {
@@ -482,6 +489,7 @@ async function runSignInCompletion(user, source) {
     }
     logAuthStep('completed', { source, ms: Date.now() - startedAt });
   } catch (error) {
+    if (isStale()) return;
     console.error("Auth state change error:", error);
     logAuthStep('completion-error', { source, stage: signInStage, code: error?.code });
     disarmSignInWatchdog();
@@ -499,6 +507,8 @@ onAuthStateChanged(auth, async (user) => {
   }
   try {
     // User is signed out
+    authSessionGeneration++;
+    signInInFlight = null;
     completedSignInUid = null;
     cancelSignInTokenRetry();
     disarmSignInWatchdog();
