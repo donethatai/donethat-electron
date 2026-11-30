@@ -547,6 +547,11 @@ function getErrorMessage(error) {
     return 'Network error. Please check your internet connection and try again.';
   }
 
+  // Rejected by authBeforeUserCreated: the email already has an account (e.g. made with Google)
+  if (msg.includes('already-exists') || msg.includes('already_exists')) {
+    return 'An account with this email already exists. Sign in with Google or with your password instead.';
+  }
+
   switch (error.code) {
     case 'auth/invalid-email':
       return 'Please enter a valid email address';
@@ -723,7 +728,14 @@ signInForm.addEventListener("submit", (e) => {
     e.preventDefault();
     const email = document.getElementById("signUpEmail").value;
     const password = document.getElementById("signUpPassword").value;
-    
+
+    // A Google sign-in finishing in the browser creates an account for the same email.
+    // Creating a second one with a password here leaves the user with two accounts.
+    if (googleSignInState !== 'idle') {
+      showBanner('Google sign-in is still open in your browser. Finish it there, or cancel it on the sign-in page before signing up with email.', { title: 'Google Sign In', sticky: true });
+      return;
+    }
+
     showSpinner();
     createUserWithEmailAndPassword(auth, email, password)
       .then((userCredential) => {
@@ -815,6 +827,8 @@ signInForm.addEventListener("submit", (e) => {
     googleSignInPending.classList.toggle('hidden', !isBusy);
     googleSignInHint.classList.toggle('hidden', state !== 'waiting');
     googleSignInReopen.classList.toggle('hidden', state !== 'waiting');
+    const signUpSubmitBtn = signUpForm.querySelector('button[type="submit"]');
+    if (signUpSubmitBtn) signUpSubmitBtn.disabled = isBusy;
   }
 
   function failGoogleSignIn(message) {
