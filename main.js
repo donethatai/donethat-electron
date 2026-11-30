@@ -640,6 +640,8 @@ function getAppShortcutOverview() {
       title: 'Actions',
       items: [
         { keys: keysFor('log-time'), label: 'Log time' },
+        // Handled by the web app itself, so it works in the browser too.
+        { keys: `${mod}+K`, label: 'Search settings and pages' },
         {
           keys: getLogTimeHotkeyLabel() || 'Not set',
           label: 'Log time from anywhere',
