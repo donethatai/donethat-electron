@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Block email sign-up while a Google sign-in is still open in the browser, which could create two accounts for the same email; show a clear message when an email already has an account.
 - Fix sign-in spinning forever (or Google sign-in returning to a signed-out app) after DoneThat started without internet: sign-in now completes, retries once you're back online, and offers a restart if it still stalls.
 - Fix macOS downloads of 2.5.4 and 2.5.5 being blocked with "Apple could not verify DoneThat": the app is notarized again, and a release now fails instead of shipping when notarization fails.
 - Stop reading window text through accessibility APIs: "Active applications" is back to app names, window titles and URLs, which fixes window tracking timing out and using a lot of CPU on macOS since 2.5.0.
