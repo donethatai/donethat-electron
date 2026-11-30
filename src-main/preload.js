@@ -15,6 +15,8 @@ const validSendChannels = [
   'token-refreshed',
   'renderer:ready-for-auth',
   'initialAuthCheck',
+  'auth:step',
+  'app:relaunch',
 
   // Navigation / UI
   'navigate',
