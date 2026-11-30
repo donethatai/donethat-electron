@@ -14,8 +14,10 @@ let pauseState = {
   reason: null        // Reason for pausing (workday-start, pause-today, manual, etc.)
 };
 const PAUSE_REASON_PAUSE_TODAY = 'pause-today';
-let userWorkdays = [1, 2, 3, 4, 5]; // Default Mon-Fri (0=Sun, 6=Sat)
-let userWorkhours = { start: "09:00", end: "17:00" }; // Default 9 AM to 5 PM
+// Defaults match the backend's (functions/src/settings.ts): every day, all day.
+let userWorkdays = [0, 1, 2, 3, 4, 5, 6]; // 0=Sun, 6=Sat
+let userWorkhours = { start: "00:00", end: "23:59" };
+let showWorkdayEndedNotification = true; // notifications.desktopWorkdayEnded from settings
 let userHoliday = null; // Active holiday window, or null when none configured
 let userDayEndTime = null; // "HH:MM" day end from settings (org policy applied), or null when unset
 let lastSummaryTimestamp = null;
@@ -1007,6 +1009,8 @@ function _nextDayEnd(now) {
 }
 
 function _checkWorkdayEndNotification() {
+  if (!showWorkdayEndedNotification) return;
+
   const threeHoursInMillis = 3 * 60 * 60 * 1000;
 
   // Only show notification if:
@@ -1371,6 +1375,9 @@ function loadWorkSettings() {
   // Load day end. Unset (null) falls back to work hours or 03:00 in _resolveDayEndMinutes.
   userDayEndTime = safeStoreOperation(() => store.get('userDayEndTime'), 'load day end time') ?? null;
 
+  const storedShowWorkdayEnded = safeStoreOperation(() => store.get('desktopWorkdayEnded'), 'load workday ended notification');
+  showWorkdayEndedNotification = storedShowWorkdayEnded !== false;
+
   // Load autoSubmit setting from store
   const storedAutoSubmit = safeStoreOperation(() => store.get('autoSubmit'), 'load autoSubmit');
   if (typeof storedAutoSubmit === 'boolean') {
@@ -1573,6 +1580,24 @@ function setupIPCHandlers() {
         log.warn('Store not initialized, cannot save userDayEndTime.');
       }
     }, 'save day end time');
+  });
+
+  // Listen for the "Workday Ended" notification preference from renderer
+  // (notifications.desktopWorkdayEnded; anything but false means show).
+  ipcMain.on('updateDesktopWorkdayEnded', (event, enabled) => {
+    if (typeof enabled !== 'boolean') {
+      log.error('Received invalid desktopWorkdayEnded value:', enabled);
+      return;
+    }
+    showWorkdayEndedNotification = enabled;
+
+    safeStoreOperation(() => {
+      if (store) {
+        store.set('desktopWorkdayEnded', enabled);
+      } else {
+        log.warn('Store not initialized, cannot save desktopWorkdayEnded.');
+      }
+    }, 'save workday ended notification');
   });
 
   // Listen for workhours updates from renderer

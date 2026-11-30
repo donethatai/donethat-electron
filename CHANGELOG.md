@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an option to turn off the "Workday Ended" notification (notifications.desktopWorkdayEnded in settings; on by default).
+- Default work days and hours to every day, all day, matching the backend, so recording no longer pauses on the old Mon-Fri 9-5 default before settings load.
 - Fix sign-in spinning forever (or Google sign-in returning to a signed-out app) after DoneThat started without internet: sign-in now completes, retries once you're back online, and offers a restart if it still stalls.
 - Fix macOS downloads of 2.5.4 and 2.5.5 being blocked with "Apple could not verify DoneThat": the app is notarized again, and a release now fails instead of shipping when notarization fails.
 - Stop reading window text through accessibility APIs: "Active applications" is back to app names, window titles and URLs, which fixes window tracking timing out and using a lot of CPU on macOS since 2.5.0.
