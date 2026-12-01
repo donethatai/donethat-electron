@@ -18,6 +18,13 @@ describe('Finish day pause (renderer)', () => {
     })).toBe(false);
   });
 
+  test('signing out does not undo the pause (main drops it on logout)', () => {
+    expect(shouldRestoreAfterFinishDay({
+      pausedForFinishDay: true,
+      outcome: FINISH_DAY_OUTCOMES.SIGNED_OUT
+    })).toBe(false);
+  });
+
   test.each([
     FINISH_DAY_OUTCOMES.CANCELLED,
     FINISH_DAY_OUTCOMES.EMPTY,

@@ -29,6 +29,8 @@ const {
   resendButtonLabel,
   startsResendCooldown,
   shouldAutoSendVerification,
+  storedVerificationSentAt,
+  withVerificationSentAt,
   shouldKeepPolling,
   verificationSendErrorMessage
 } = require('./email-verification.js');
@@ -516,6 +518,26 @@ async function runSignInCompletion(user, source) {
 let emailVerification = null; // { uid, email, pollTimer, pollStartedAt, cooldownTimer, checking }
 const autoSentVerificationUids = new Set();
 const lastVerificationSentAt = new Map(); // uid -> ms
+// Last send per account, kept across launches so the automatic send happens at
+// most once a day (see shouldAutoSendVerification).
+const VERIFICATION_SENT_AT_STORAGE_KEY = 'emailVerificationSentAt';
+
+function readStoredVerificationSentAt(uid) {
+  try {
+    return storedVerificationSentAt(window.localStorage.getItem(VERIFICATION_SENT_AT_STORAGE_KEY), uid);
+  } catch (_) {
+    return null;
+  }
+}
+
+function storeVerificationSentAt(uid, now) {
+  try {
+    const raw = window.localStorage.getItem(VERIFICATION_SENT_AT_STORAGE_KEY);
+    window.localStorage.setItem(VERIFICATION_SENT_AT_STORAGE_KEY, withVerificationSentAt(raw, uid, now));
+  } catch (_) {
+    // Local storage unavailable: the once-per-session limit still applies.
+  }
+}
 
 function isAwaitingEmailVerification() {
   return emailVerification !== null;
@@ -607,12 +629,42 @@ function enterEmailVerification(user, source) {
   logAuthStep('verify-email-waiting', { source });
   logAnalyticsEvent('email_verification_waiting', { source });
 
-  if (shouldAutoSendVerification(autoSentVerificationUids, user.uid)) {
-    autoSentVerificationUids.add(user.uid);
-    sendVerificationEmail('auto');
-  } else {
-    updateVerifyEmailResendButton();
+  updateVerifyEmailResendButton();
+  autoSendVerificationIfDue(emailVerification);
+}
+
+// The emailVerified flag can be stale (e.g. confirmed while the app was
+// closed), so reload the account first: confirmed continues the sign-in,
+// otherwise send only if shouldAutoSendVerification allows it.
+async function autoSendVerificationIfDue(state) {
+  const user = auth.currentUser;
+  if (!user || user.uid !== state.uid) return;
+  try {
+    await user.reload();
+  } catch (error) {
+    // Unknown, so go by the stored send time; a failed send shows its own error.
+    logAuthStep('verify-email-reload-error', { source: 'auto', code: error?.code });
   }
+  if (emailVerification !== state) return;
+  const current = auth.currentUser;
+  if (!current || current.uid !== state.uid) return;
+  if (current.emailVerified) {
+    checkEmailVerified('auto');
+    return;
+  }
+  const due = shouldAutoSendVerification({
+    uid: state.uid,
+    emailVerified: current.emailVerified,
+    sentThisSession: autoSentVerificationUids.has(state.uid),
+    lastSentAt: readStoredVerificationSentAt(state.uid),
+    now: Date.now()
+  });
+  if (!due) {
+    logAuthStep('verify-email-auto-send-skipped');
+    return;
+  }
+  autoSentVerificationUids.add(state.uid);
+  sendVerificationEmail('auto');
 }
 
 async function sendVerificationEmail(trigger) {
@@ -632,7 +684,11 @@ async function sendVerificationEmail(trigger) {
     sendError = error;
   }
   state.sending = false;
-  if (startsResendCooldown(sendError)) lastVerificationSentAt.set(state.uid, Date.now());
+  if (startsResendCooldown(sendError)) {
+    const sentAt = Date.now();
+    lastVerificationSentAt.set(state.uid, sentAt);
+    storeVerificationSentAt(state.uid, sentAt);
+  }
   if (emailVerification !== state) return;
 
   if (sendError) {
@@ -701,14 +757,18 @@ async function checkEmailVerified(trigger) {
       // The backend reads the email_verified claim, which only a new token carries.
       await current.getIdToken(true);
     } catch (error) {
-      if (emailVerification !== state) return;
       hideSpinner();
+      if (emailVerification !== state) return;
       logAuthStep('verify-email-token-error', { source: trigger, code: error?.code, online: isOnline() });
       setVerifyEmailMessage('error', 'Your email is confirmed, but signing in did not finish. Check your connection, then select "I\'ve confirmed it".');
       return;
     }
-    if (emailVerification !== state) return;
+    if (emailVerification !== state) {
+      hideSpinner();
+      return;
+    }
     stopEmailVerification();
+    // completeSignIn hides the spinner when it is done.
     await completeSignIn(current, 'email-verified');
   } finally {
     state.checking = false;
@@ -1211,8 +1271,9 @@ signInForm.addEventListener("submit", (e) => {
       // Reset application state
       updateAuthState(false, null);
   
-      // Reset the UI state
-      resetSummaryState();
+      // Reset the UI state. A Finish day pause is not undone here: main drops
+      // it on 'logout', and undoing it first could restart recording.
+      resetSummaryState({ signedOut: true });
   
       // Notify main process
       ipcRenderer.send('logout');

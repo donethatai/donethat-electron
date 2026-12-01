@@ -53,6 +53,9 @@ let hideSpinner;
 let currentPeriodEndTime = null;
 // True while recording is paused by Finish day and not yet kept by a submit.
 let finishDayPauseActive = false;
+// True from the Finish Day click until the run ends (endFinishDay), so a
+// second click cannot start another draft or drop the first one's pause.
+let finishDayRunning = false;
 
 // Task-based state management
 let summaryTasks = [];       // {taskId, title, minutes, source, projectId, projectLabel}
@@ -96,10 +99,17 @@ function hideSummaryOverlay() {
   
   
 
+function setFinishDayRunning(running) {
+  finishDayRunning = running;
+  if (generateSummaryBtn) generateSummaryBtn.disabled = running;
+}
+
 // Finish day pauses recording from the click until the summary is submitted,
-// so captures taken during the review are not left out of it. Any other way
-// out puts recording back as it was (main only undoes its own pause).
+// so captures taken during the review are not left out of it. Every way out of
+// a Finish Day run ends here. Leaving without a submit puts recording back as
+// it was (main only undoes its own pause), except when signing out.
 function endFinishDay(outcome) {
+  setFinishDayRunning(false);
   const restorePause = shouldRestoreAfterFinishDay({
     pausedForFinishDay: finishDayPauseActive,
     outcome
@@ -113,9 +123,10 @@ function endFinishDay(outcome) {
   }
 }
 
-  // Reset to initial state
-  function resetSummaryState() {
-    endFinishDay(FINISH_DAY_OUTCOMES.CANCELLED);
+  // Reset to initial state. On sign-out the Finish day pause is left for main
+  // to drop with the session instead of being undone.
+  function resetSummaryState({ signedOut = false } = {}) {
+    endFinishDay(signedOut ? FINISH_DAY_OUTCOMES.SIGNED_OUT : FINISH_DAY_OUTCOMES.CANCELLED);
     if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.add('hidden');
     const finishDayMessage = document.getElementById('finishDayMessage');
     if (finishDayMessage) finishDayMessage.classList.add('hidden');
@@ -143,6 +154,9 @@ function endFinishDay(outcome) {
     showSpinner = showBlockingSpinner;
     hideSpinner = hideBlockingSpinner;
     navigateToView = viewNavigator;
+    // A fresh dashboard has no review open. If it reloaded during one, main
+    // still holds that Finish day pause: undo it (a no-op without one).
+    try { ipcRenderer.send('finishDay:restorePause', { source: 'dashboard-init' }); } catch (_) {}
   }
 
 
@@ -304,12 +318,14 @@ if (summarySubmitBtn) {
   // Update the event listener for the generate summary button
   if (generateSummaryBtn) {
     generateSummaryBtn.addEventListener('click', async () => {
+      if (finishDayRunning) return;
+      setFinishDayRunning(true);
       if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.remove('hidden');
       const finishDayMessage = document.getElementById('finishDayMessage');
       if (finishDayMessage) finishDayMessage.classList.remove('hidden');
       // Pause while the summary is drafted and reviewed. The draft covers
       // captures up to now; recording on would leave the rest out of it.
-      // endFinishDay keeps the pause on submit and undoes it otherwise.
+      // endFinishDay keeps the pause on submit or sign-out, undoes it otherwise.
       try {
         const rendererPaused = !!getIsPaused();
         const pausedForReview = shouldPauseForFinishDay({ rendererPaused });

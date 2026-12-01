@@ -1,11 +1,14 @@
 const {
   RESEND_COOLDOWN_MS,
   POLL_WINDOW_MS,
+  AUTO_SEND_INTERVAL_MS,
   resendCooldownRemainingMs,
   canResendVerification,
   resendButtonLabel,
   startsResendCooldown,
   shouldAutoSendVerification,
+  storedVerificationSentAt,
+  withVerificationSentAt,
   shouldKeepPolling,
   verificationSendErrorMessage
 } = require('../../src/email-verification');
@@ -44,16 +47,64 @@ describe('resend cooldown', () => {
 });
 
 describe('automatic send', () => {
-  test('sends once per account per app session', () => {
-    const sent = new Set();
-    expect(shouldAutoSendVerification(sent, 'user-a')).toBe(true);
-    sent.add('user-a');
-    expect(shouldAutoSendVerification(sent, 'user-a')).toBe(false);
-    expect(shouldAutoSendVerification(sent, 'user-b')).toBe(true);
+  const now = 10 * AUTO_SEND_INTERVAL_MS;
+  const base = { uid: 'user-a', emailVerified: false, sentThisSession: false, lastSentAt: null, now };
+
+  test('sends when nothing went out yet', () => {
+    expect(shouldAutoSendVerification(base)).toBe(true);
+  });
+
+  test('at most once per account per app session', () => {
+    expect(shouldAutoSendVerification({ ...base, sentThisSession: true })).toBe(false);
+  });
+
+  test('at most once a day per account, across launches', () => {
+    expect(AUTO_SEND_INTERVAL_MS).toBe(24 * 60 * 60 * 1000);
+    expect(shouldAutoSendVerification({ ...base, lastSentAt: now - 60 * 1000 })).toBe(false);
+    expect(shouldAutoSendVerification({ ...base, lastSentAt: now - AUTO_SEND_INTERVAL_MS + 1 })).toBe(false);
+    expect(shouldAutoSendVerification({ ...base, lastSentAt: now - AUTO_SEND_INTERVAL_MS })).toBe(true);
+  });
+
+  test('a send time in the future (clock moved back) does not block it', () => {
+    expect(shouldAutoSendVerification({ ...base, lastSentAt: now + 60 * 1000 })).toBe(true);
+  });
+
+  test('never once the address is confirmed', () => {
+    expect(shouldAutoSendVerification({ ...base, emailVerified: true })).toBe(false);
   });
 
   test('never without an account', () => {
-    expect(shouldAutoSendVerification(new Set(), null)).toBe(false);
+    expect(shouldAutoSendVerification({ ...base, uid: null })).toBe(false);
+  });
+
+  test('send times are kept per account across launches', () => {
+    let raw = null;
+    expect(storedVerificationSentAt(raw, 'user-a')).toBeNull();
+
+    raw = withVerificationSentAt(raw, 'user-a', now);
+    raw = withVerificationSentAt(raw, 'user-b', now + 1000);
+    expect(storedVerificationSentAt(raw, 'user-a')).toBe(now);
+    expect(storedVerificationSentAt(raw, 'user-b')).toBe(now + 1000);
+    expect(storedVerificationSentAt(raw, 'user-c')).toBeNull();
+
+    // A launch an hour later: user-a got one within the day, so no auto send.
+    expect(shouldAutoSendVerification({
+      ...base,
+      lastSentAt: storedVerificationSentAt(raw, 'user-a'),
+      now: now + 60 * 60 * 1000
+    })).toBe(false);
+  });
+
+  test('old send times are dropped and bad stored values are ignored', () => {
+    const raw = withVerificationSentAt(
+      JSON.stringify({ old: now - AUTO_SEND_INTERVAL_MS, recent: now - 1000, bad: 'x' }),
+      'user-a',
+      now
+    );
+    expect(JSON.parse(raw)).toEqual({ recent: now - 1000, 'user-a': now });
+    expect(storedVerificationSentAt('not json', 'user-a')).toBeNull();
+    expect(storedVerificationSentAt('[1,2]', '0')).toBeNull();
+    expect(storedVerificationSentAt(JSON.stringify({ 'user-a': 'x' }), 'user-a')).toBeNull();
   });
 });
 

@@ -1,8 +1,10 @@
 // Finish day pauses recording while the summary is drafted and reviewed: the
 // draft's period ends at the last capture when it was generated, so captures
 // taken during the review would fall outside it and start a second summary for
-// the same day. When the user leaves without submitting, the pause is undone,
-// but only if it is still the one Finish day set.
+// the same day. When the review ends without a submit (cancel, close, nothing
+// to summarize, an error, the app or the dashboard restarting), the pause is
+// undone, but only if it is still the one Finish day set. Signing out drops it
+// without undoing it.
 
 const PAUSE_REASON_PAUSE_TODAY = 'pause-today';
 

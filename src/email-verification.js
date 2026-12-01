@@ -5,6 +5,7 @@
 const RESEND_COOLDOWN_MS = 60 * 1000;
 const POLL_INTERVAL_MS = 5 * 1000;
 const POLL_WINDOW_MS = 5 * 60 * 1000;
+const AUTO_SEND_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 const TOO_MANY_REQUESTS = 'auth/too-many-requests';
 
@@ -29,11 +30,46 @@ function startsResendCooldown(error) {
   return error.code === TOO_MANY_REQUESTS;
 }
 
-// The email goes out by itself once per account per app session. After that
-// only the Resend button sends one, so signing in again does not.
-function shouldAutoSendVerification(autoSentUids, uid) {
-  if (!uid) return false;
-  return !autoSentUids.has(uid);
+// The email goes out by itself at most once per account per app session, and
+// not when one went out (by itself or with Resend) in the last 24 hours, so
+// launching the app or signing in again does not send another. Never for an
+// address that is already confirmed. Resend has only its own cooldown.
+function shouldAutoSendVerification({ uid, emailVerified, sentThisSession, lastSentAt, now }) {
+  if (!uid || emailVerified === true || sentThisSession === true) return false;
+  if (!Number.isFinite(lastSentAt)) return true;
+  // A send time in the future means the clock moved back: do not wait on it.
+  if (lastSentAt > now) return true;
+  return now - lastSentAt >= AUTO_SEND_INTERVAL_MS;
+}
+
+// Last send time per account, kept as JSON ({ uid: ms }) in local storage.
+function parseVerificationSentAt(raw) {
+  if (typeof raw !== 'string' || raw === '') return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed;
+  } catch (_) {
+    return {};
+  }
+}
+
+function storedVerificationSentAt(raw, uid) {
+  const sentAt = parseVerificationSentAt(raw);
+  if (!uid || !Object.prototype.hasOwnProperty.call(sentAt, uid)) return null;
+  return Number.isFinite(sentAt[uid]) ? sentAt[uid] : null;
+}
+
+// Records a send for uid and forgets sends older than the auto-send interval.
+function withVerificationSentAt(raw, uid, now) {
+  const previous = parseVerificationSentAt(raw);
+  const next = {};
+  Object.keys(previous).forEach((key) => {
+    const sentAt = previous[key];
+    if (Number.isFinite(sentAt) && now - sentAt < AUTO_SEND_INTERVAL_MS) next[key] = sentAt;
+  });
+  if (uid) next[uid] = now;
+  return JSON.stringify(next);
 }
 
 function shouldKeepPolling({ active, onView, pollStartedAt, now }) {
@@ -57,11 +93,14 @@ module.exports = {
   RESEND_COOLDOWN_MS,
   POLL_INTERVAL_MS,
   POLL_WINDOW_MS,
+  AUTO_SEND_INTERVAL_MS,
   resendCooldownRemainingMs,
   canResendVerification,
   resendButtonLabel,
   startsResendCooldown,
   shouldAutoSendVerification,
+  storedVerificationSentAt,
+  withVerificationSentAt,
   shouldKeepPolling,
   verificationSendErrorMessage
 };
