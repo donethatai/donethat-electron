@@ -5,6 +5,7 @@ const { encryptData, decryptData, decryptDataWithRetry, isLegacyEncryptedData } 
 const { default: Store } = require('electron-store');
 const linuxAutostart = require('./linuxAutostart');
 const { recordSignal } = require('./telemetry');
+const { canRestoreFinishDayPause } = require('./finishDayPause');
 
 // State variables
 let store = null;
@@ -14,6 +15,9 @@ let pauseState = {
   reason: null        // Reason for pausing (workday-start, pause-today, manual, etc.)
 };
 const PAUSE_REASON_PAUSE_TODAY = 'pause-today';
+// Set while a Finish day pause can still be undone (see finishDayPause.js).
+// Any other change to the pause drops it.
+let finishDayPauseHold = null; // { previousManualOverride }
 // Defaults match the backend's (functions/src/settings.ts): every day, all day.
 let userWorkdays = [0, 1, 2, 3, 4, 5, 6]; // 0=Sun, 6=Sat
 let userWorkhours = { start: "00:00", end: "23:59" };
@@ -1037,6 +1041,7 @@ function _checkWorkdayEndNotification() {
 
 function _clearPauseStateAndCheckRecording(source = 'clear-pause') {
   recordPauseStateCleared(source);
+  finishDayPauseHold = null;
 
   if (pauseState.timeoutId) {
     clearTimeout(pauseState.timeoutId);
@@ -1081,6 +1086,7 @@ function _handlePauseTimeout(reason) {
 
 // Function to pause recording for a specified duration
 function pauseRecording(duration, mainWindow, reason = null) {
+  finishDayPauseHold = null;
   if (pauseState.timeoutId) {
     clearTimeout(pauseState.timeoutId);
     pauseState.timeoutId = null;
@@ -1220,6 +1226,7 @@ function recordingStarted(mainWindow) {
   // Reset pause state
   const wasPaused = isPaused(); // Check if we were paused
   recordPauseStateCleared('recording-started');
+  finishDayPauseHold = null;
   pauseState = { endTime: null, timeoutId: null };
   
   // Clear the saved pause state
@@ -1630,13 +1637,51 @@ function setupIPCHandlers() {
     return isPaused();
   });
 
-  // From dashboard
-  ipcMain.on('pauseUntilTomorrow', (event) => {
+  // From dashboard. Finish day sends { source: 'finish-day' }: that pause
+  // lasts while the summary is drafted and reviewed, and is undone by
+  // 'finishDay:restorePause' unless the summary is submitted.
+  ipcMain.on('pauseUntilTomorrow', (event, options) => {
     if (!isManualPauseAllowed()) {
       return;
     }
     const mainWindow = event.sender.getOwnerBrowserWindow();
+    const fromFinishDay = options?.source === 'finish-day';
+    const wasPaused = isPaused();
+    const previousManualOverride = manualOverrideWorkHours;
     pauseForToday(mainWindow);
+    if (fromFinishDay && !wasPaused && isPaused() && pauseState.reason === PAUSE_REASON_PAUSE_TODAY) {
+      finishDayPauseHold = { previousManualOverride };
+    }
+  });
+
+  // Finish day ended without a submitted summary (cancel, close, nothing to
+  // summarize, error): put recording back the way it was before the click.
+  ipcMain.on('finishDay:restorePause', (event) => {
+    const hold = finishDayPauseHold;
+    finishDayPauseHold = null;
+    const restorable = canRestoreFinishDayPause({
+      hold,
+      paused: isPaused(),
+      reason: pauseState.reason
+    });
+    recordSignal('finish_day_pause_restore', { restored: restorable });
+    if (!restorable) return;
+
+    recordPauseStateCleared('finish-day-restore');
+    if (pauseState.timeoutId) {
+      clearTimeout(pauseState.timeoutId);
+    }
+    pauseState = { endTime: null, timeoutId: null, reason: null };
+    savePauseState();
+    setManualOverrideWorkHours(hold.previousManualOverride);
+    _scheduleNextWorkEndCheck();
+    // Re-applies a work-hours pause when outside work hours, then adjusts recording.
+    _validateState();
+
+    const ownerWindow = event?.sender?.getOwnerBrowserWindow?.();
+    if (ownerWindow && !ownerWindow.isDestroyed?.()) {
+      ownerWindow.webContents.send('pauseStateChanged', isPaused());
+    }
   });
 
   // Add IPC handler for pause state updates
@@ -1649,6 +1694,8 @@ function setupIPCHandlers() {
 
   // Listen for summary submission events
   ipcMain.on('summarySubmitted', (event, data) => {
+    // The summary is in: the Finish day pause now stands until the day ends.
+    finishDayPauseHold = null;
     // Check if we received the period end time
     if (data && data.lastSummaryPeriodEnd) {
       // Store the period end time
@@ -2620,6 +2667,7 @@ function resetSessionState() {
   
   // Clear pause state and timers
   recordPauseStateCleared('reset-session');
+  finishDayPauseHold = null;
   if (pauseState.timeoutId) {
     clearTimeout(pauseState.timeoutId);
   }

@@ -23,6 +23,15 @@ const {
   getLocalStorageUnavailableUserMessage,
   isLocalStorageUnavailableError
 } = require('./storage-errors.js');
+const {
+  POLL_INTERVAL_MS,
+  resendCooldownRemainingMs,
+  resendButtonLabel,
+  startsResendCooldown,
+  shouldAutoSendVerification,
+  shouldKeepPolling,
+  verificationSendErrorMessage
+} = require('./email-verification.js');
 function hideModal() { try { hideBanner(); } catch (_) {} }
 
 const signInForm = document.getElementById("signInForm");
@@ -36,6 +45,13 @@ const googleSignInPending = document.getElementById("googleSignInPending");
 const googleSignInHint = document.getElementById("googleSignInHint");
 const googleSignInReopen = document.getElementById("googleSignInReopen");
 const googleSignInCancel = document.getElementById("googleSignInCancel");
+
+const verifyEmailAddress = document.getElementById("verifyEmailAddress");
+const verifyEmailStatus = document.getElementById("verifyEmailStatus");
+const verifyEmailError = document.getElementById("verifyEmailError");
+const verifyEmailDoneBtn = document.getElementById("verifyEmailDoneBtn");
+const verifyEmailResendBtn = document.getElementById("verifyEmailResendBtn");
+const verifyEmailSignOut = document.getElementById("verifyEmailSignOut");
 
 const GOOGLE_SIGN_IN_LABELS = {
   idle: 'Sign in with Google',
@@ -262,6 +278,8 @@ async function refreshAuthToken() {
   
   try {
     if (auth.currentUser) {
+      // An unconfirmed email is not signed in as far as main is concerned.
+      if (!auth.currentUser.emailVerified) return null;
       if (retryCount > 0) {
         console.log('Getting new token...');
       }
@@ -421,20 +439,15 @@ async function runSignInCompletion(user, source) {
     // Signed in another way (e.g. email) while a Google browser sign-in was pending
     cancelGoogleSignIn();
 
-    // Check if email is verified
+    if (emailVerification && emailVerification.uid !== user.uid) stopEmailVerification();
+
+    // Unconfirmed email: stay signed in to Firebase but not to the app. Main
+    // gets no token (no recording, no web app) until the email is confirmed.
     if (!user.emailVerified) {
       disarmSignInWatchdog();
       logAuthStep('email-not-verified', { source });
-      try {
-        await sendEmailVerification(user);
-        logAnalyticsEvent('verification_email_sent');
-        showBanner("Verification email sent. Please check your inbox.", { title: 'Email Sent' });
-      } catch (error) {
-        showBanner("Error sending verification email: " + error.message, { title: 'Email Error', sticky: true });
-      }
-      await signOut(auth);
       hideSpinner();
-      navigateToView('signin');
+      enterEmailVerification(user, source);
       return;
     }
 
@@ -498,6 +511,241 @@ async function runSignInCompletion(user, source) {
   }
 }
 
+// Waiting for the user to confirm their email. Main stays signed out meanwhile:
+// no 'login' or 'token-refreshed' is sent until the email is confirmed.
+let emailVerification = null; // { uid, email, pollTimer, pollStartedAt, cooldownTimer, checking }
+const autoSentVerificationUids = new Set();
+const lastVerificationSentAt = new Map(); // uid -> ms
+
+function isAwaitingEmailVerification() {
+  return emailVerification !== null;
+}
+
+function setVerifyEmailMessage(kind, text) {
+  if (verifyEmailStatus) {
+    verifyEmailStatus.textContent = kind === 'status' ? text : '';
+    verifyEmailStatus.classList.toggle('hidden', kind !== 'status');
+  }
+  if (verifyEmailError) {
+    verifyEmailError.textContent = kind === 'error' ? text : '';
+    verifyEmailError.classList.toggle('hidden', kind !== 'error');
+  }
+}
+
+function updateVerifyEmailResendButton() {
+  const state = emailVerification;
+  if (!state || !verifyEmailResendBtn) return;
+  if (state.cooldownTimer) clearTimeout(state.cooldownTimer);
+  state.cooldownTimer = null;
+  const remaining = resendCooldownRemainingMs(lastVerificationSentAt.get(state.uid), Date.now());
+  verifyEmailResendBtn.disabled = remaining > 0 || state.sending === true;
+  verifyEmailResendBtn.textContent = resendButtonLabel(remaining);
+  if (remaining > 0) {
+    state.cooldownTimer = setTimeout(updateVerifyEmailResendButton, Math.min(1000, remaining));
+  }
+}
+
+function onVerifyEmailWindowFocus() {
+  checkEmailVerified('focus');
+}
+
+function startEmailVerificationPolling() {
+  const state = emailVerification;
+  if (!state) return;
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  state.pollStartedAt = Date.now();
+  state.pollTimer = setInterval(() => {
+    const keepPolling = shouldKeepPolling({
+      active: emailVerification === state,
+      onView: getCurrentView() === 'verify-email',
+      pollStartedAt: state.pollStartedAt,
+      now: Date.now()
+    });
+    if (!keepPolling) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+      if (emailVerification === state) logAuthStep('verify-email-poll-stopped');
+      return;
+    }
+    checkEmailVerified('poll');
+  }, POLL_INTERVAL_MS);
+}
+
+function stopEmailVerification() {
+  const state = emailVerification;
+  if (!state) return;
+  emailVerification = null;
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  if (state.cooldownTimer) clearTimeout(state.cooldownTimer);
+  state.pollTimer = null;
+  state.cooldownTimer = null;
+  try { window.removeEventListener('focus', onVerifyEmailWindowFocus); } catch (_) {}
+}
+
+function enterEmailVerification(user, source) {
+  if (emailVerification && emailVerification.uid === user.uid) {
+    navigateToView('verify-email');
+    if (!emailVerification.pollTimer) startEmailVerificationPolling();
+    updateVerifyEmailResendButton();
+    return;
+  }
+  stopEmailVerification();
+  emailVerification = {
+    uid: user.uid,
+    email: user.email || '',
+    pollTimer: null,
+    pollStartedAt: null,
+    cooldownTimer: null,
+    checking: false,
+    sending: false
+  };
+  if (verifyEmailAddress) verifyEmailAddress.textContent = emailVerification.email;
+  setVerifyEmailMessage(null, '');
+  navigateToView('verify-email');
+  try { window.addEventListener('focus', onVerifyEmailWindowFocus); } catch (_) {}
+  startEmailVerificationPolling();
+  logAuthStep('verify-email-waiting', { source });
+  logAnalyticsEvent('email_verification_waiting', { source });
+
+  if (shouldAutoSendVerification(autoSentVerificationUids, user.uid)) {
+    autoSentVerificationUids.add(user.uid);
+    sendVerificationEmail('auto');
+  } else {
+    updateVerifyEmailResendButton();
+  }
+}
+
+async function sendVerificationEmail(trigger) {
+  const state = emailVerification;
+  const user = auth.currentUser;
+  if (!state || state.sending || !user || user.uid !== state.uid) return;
+  if (resendCooldownRemainingMs(lastVerificationSentAt.get(state.uid), Date.now()) > 0) {
+    updateVerifyEmailResendButton();
+    return;
+  }
+  state.sending = true;
+  updateVerifyEmailResendButton();
+  let sendError = null;
+  try {
+    await sendEmailVerification(user);
+  } catch (error) {
+    sendError = error;
+  }
+  state.sending = false;
+  if (startsResendCooldown(sendError)) lastVerificationSentAt.set(state.uid, Date.now());
+  if (emailVerification !== state) return;
+
+  if (sendError) {
+    logAuthStep('verify-email-send-error', { source: trigger, code: sendError?.code });
+    logAnalyticsEvent('verification_email_error', {
+      trigger,
+      error_code: sendError?.code,
+      error_message: sendError?.message
+    });
+    setVerifyEmailMessage('error', verificationSendErrorMessage(sendError));
+  } else {
+    logAuthStep('verify-email-sent', { source: trigger });
+    logAnalyticsEvent('verification_email_sent', { trigger });
+    setVerifyEmailMessage('status', 'Email sent. Check your inbox.');
+    // A new email is a fresh reason to watch for the confirmation.
+    if (!emailVerification.pollTimer) startEmailVerificationPolling();
+  }
+  updateVerifyEmailResendButton();
+}
+
+async function checkEmailVerified(trigger) {
+  const state = emailVerification;
+  if (!state || state.checking) return;
+  const user = auth.currentUser;
+  if (!user || user.uid !== state.uid) {
+    stopEmailVerification();
+    return;
+  }
+  const fromButton = trigger === 'button';
+  state.checking = true;
+  if (fromButton && verifyEmailDoneBtn) verifyEmailDoneBtn.disabled = true;
+  try {
+    try {
+      await user.reload();
+    } catch (error) {
+      if (emailVerification !== state) return;
+      logAuthStep('verify-email-check-error', { source: trigger, code: error?.code });
+      if (categorizeAuthError(error) === AUTH_ERROR_TYPES.CRITICAL) {
+        stopEmailVerification();
+        showBanner('Authentication error. Please sign in again.', { title: 'Auth Error', sticky: true });
+        await performFullLogout();
+        return;
+      }
+      if (fromButton) setVerifyEmailMessage('error', 'Could not check right now. Check your connection and try again.');
+      return;
+    }
+    if (emailVerification !== state) return;
+
+    const current = auth.currentUser;
+    if (!current || current.uid !== state.uid) {
+      stopEmailVerification();
+      return;
+    }
+    if (!current.emailVerified) {
+      if (fromButton) {
+        setVerifyEmailMessage('error', 'Your email is not confirmed yet. Open the link in the email, then try again.');
+        if (!state.pollTimer) startEmailVerificationPolling();
+      }
+      return;
+    }
+
+    logAuthStep('email-verified', { source: trigger });
+    logAnalyticsEvent('email_verified', { trigger });
+    showSpinner();
+    try {
+      // The backend reads the email_verified claim, which only a new token carries.
+      await current.getIdToken(true);
+    } catch (error) {
+      if (emailVerification !== state) return;
+      hideSpinner();
+      logAuthStep('verify-email-token-error', { source: trigger, code: error?.code, online: isOnline() });
+      setVerifyEmailMessage('error', 'Your email is confirmed, but signing in did not finish. Check your connection, then select "I\'ve confirmed it".');
+      return;
+    }
+    if (emailVerification !== state) return;
+    stopEmailVerification();
+    await completeSignIn(current, 'email-verified');
+  } finally {
+    state.checking = false;
+    if (verifyEmailDoneBtn) verifyEmailDoneBtn.disabled = false;
+  }
+}
+
+if (verifyEmailDoneBtn) {
+  verifyEmailDoneBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    checkEmailVerified('button');
+  });
+}
+
+if (verifyEmailResendBtn) {
+  verifyEmailResendBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    setVerifyEmailMessage(null, '');
+    sendVerificationEmail('button');
+  });
+}
+
+if (verifyEmailSignOut) {
+  verifyEmailSignOut.addEventListener('click', async (e) => {
+    e.preventDefault();
+    logAuthStep('verify-email-switch-account');
+    logAnalyticsEvent('email_verification_switch_account');
+    stopEmailVerification();
+    try {
+      await signOut(auth);
+    } catch (error) {
+      console.error('Error signing out:', error);
+    }
+    navigateToView('signin');
+  });
+}
+
 // Update the auth state listener
 onAuthStateChanged(auth, async (user) => {
   logAuthStep('state-changed', { signedIn: !!user });
@@ -508,6 +756,7 @@ onAuthStateChanged(auth, async (user) => {
   try {
     // User is signed out
     authSessionGeneration++;
+    stopEmailVerification();
     signInInFlight = null;
     completedSignInUid = null;
     cancelSignInTokenRetry();
@@ -978,4 +1227,4 @@ signInForm.addEventListener("submit", (e) => {
     }
   }
 
-  export { initializeAuth, userIdToken, refreshAuthToken, performFullLogout, prefetchGoogleSignInUrl };
+  export { initializeAuth, userIdToken, refreshAuthToken, performFullLogout, prefetchGoogleSignInUrl, isAwaitingEmailVerification };

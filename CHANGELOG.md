@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep you signed in while you confirm your email: a new screen waits for the confirmation, continues by itself once it arrives, and lets you resend the email (once a minute) or switch accounts, instead of signing you out after every attempt.
+- Fix Finish Day leaving recording paused when you cancel or close the review, nothing is found to summarize, or the summary fails: recording now pauses only while the summary is reviewed and stays paused only after you submit it.
+- Mention on the sign-in and sign-up screens that DoneThat emails setup tips and product updates, with unsubscribe at any time.
 - Add an option to turn off the "Workday Ended" notification (notifications.desktopWorkdayEnded in settings; on by default).
 - Default work days and hours to every day, all day, matching the backend, so recording no longer pauses on the old Mon-Fri 9-5 default before settings load.
 - Block email sign-up while a Google sign-in is still open in the browser, which could create two accounts for the same email; show a clear message when an email already has an account.
