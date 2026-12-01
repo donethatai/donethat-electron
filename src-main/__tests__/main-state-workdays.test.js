@@ -16,6 +16,7 @@ const { resetMocks, mockStore, mockIpcMain } = require('./mocks');
 // Since main-state.js uses module-level variables, we'll need to reset state between tests
 let mainStateModule;
 let state;
+let mockMainWindow;
 
 // Helper to set workdays via store
 function setWorkdaysInStore(days) {
@@ -119,7 +120,7 @@ beforeEach(async () => {
   }
   
   // Initialize state with mock dependencies
-  const mockMainWindow = {
+  mockMainWindow = {
     webContents: { send: jest.fn() },
     show: jest.fn(),
     focus: jest.fn(),
@@ -2289,6 +2290,53 @@ describe('work-end check timer', () => {
 
     jest.advanceTimersByTime(atTime(tuesdayNoon, 1, 9, 0) - Date.now() + 1000);
     expect(state.isPaused()).toBe(false);
+  });
+});
+
+describe('Workday Ended notification setting', () => {
+  function workdayEndedNotificationSent() {
+    return mockMainWindow.webContents.send.mock.calls.some(
+      ([channel, payload]) => channel === 'request-notification' && payload?.id === 'workday-ended'
+    );
+  }
+
+  beforeEach(() => {
+    setWorkdaysInStore([1, 2, 3, 4, 5]);
+    setWorkhoursInStore('09:00', '17:00');
+    mockStore.set('lastSummaryPeriodEnd', Date.now() - 4 * 60 * 60 * 1000);
+    mainStateModule.loadSummaryTimestamp();
+    mainStateModule.loadWorkSettings();
+    state.resume();
+    mockMainWindow.webContents.send.mockClear();
+  });
+
+  test('shows the notification when the setting is unset', () => {
+    state.pauseUntilNextWorkPeriod(mockMainWindow);
+    expect(workdayEndedNotificationSent()).toBe(true);
+  });
+
+  test('skips the notification when turned off, and persists the choice', () => {
+    getIpcOnHandler('updateDesktopWorkdayEnded')({}, false);
+    expect(mockStore.set).toHaveBeenCalledWith('desktopWorkdayEnded', false);
+
+    state.pauseUntilNextWorkPeriod(mockMainWindow);
+    expect(workdayEndedNotificationSent()).toBe(false);
+  });
+
+  test('reads a stored opt-out on load', () => {
+    mockStore.set('desktopWorkdayEnded', false);
+    mainStateModule.loadWorkSettings();
+
+    state.pauseUntilNextWorkPeriod(mockMainWindow);
+    expect(workdayEndedNotificationSent()).toBe(false);
+  });
+
+  test('ignores non-boolean values', () => {
+    getIpcOnHandler('updateDesktopWorkdayEnded')({}, false);
+    getIpcOnHandler('updateDesktopWorkdayEnded')({}, 'yes');
+
+    state.pauseUntilNextWorkPeriod(mockMainWindow);
+    expect(workdayEndedNotificationSent()).toBe(false);
   });
 });
 

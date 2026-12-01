@@ -31,8 +31,9 @@ let settingsUnsubscribe = null;
 
 // Settings state
 let userTimezone = "UTC"; // Default timezone
-let workdays = [1, 2, 3, 4, 5]; // Default Mon-Fri (0=Sun, 6=Sat)
-let workhours = { start: "09:00", end: "17:00" }; // Default 9 AM to 5 PM
+// Defaults match the backend's: every day, all day.
+let workdays = [0, 1, 2, 3, 4, 5, 6]; // 0=Sun, 6=Sat
+let workhours = { start: "00:00", end: "23:59" };
 let inputData = {
   windows: true,
   audio: false,
@@ -991,12 +992,12 @@ async function updateSettingsUI(settings) {
   // Handle workhours setting
   if (settings && settings.workhours) {
     workhours = {
-      start: settings.workhours.start || "09:00", // Default to 9 AM if missing
-      end: settings.workhours.end || "17:00"      // Default to 5 PM if missing
+      start: settings.workhours.start || "00:00",
+      end: settings.workhours.end || "23:59"
     };
   } else {
     // Use defaults if not set
-    workhours = { start: "09:00", end: "17:00" };
+    workhours = { start: "00:00", end: "23:59" };
   }
   
   // Send workhours to main process
@@ -1026,7 +1027,7 @@ async function updateSettingsUI(settings) {
   userTimezone = fetchedTimezone; // Store the fetched timezone
 
   // Handle workdays
-  const defaultWorkdays = [1, 2, 3, 4, 5]; // Mon-Fri
+  const defaultWorkdays = [0, 1, 2, 3, 4, 5, 6]; // Every day, as on the backend
   let loadedWorkdays = defaultWorkdays;
   let applyWorkdays = true;
   if (settings && Array.isArray(settings.workdays)) {
@@ -1056,6 +1057,9 @@ async function updateSettingsUI(settings) {
   // Day end (org policy already applied by the server). Finish day pauses until
   // it; null means unset and falls back to work hours or 03:00 in main.
   ipcRenderer.send('updateDayEndTime', settings?.dayEndTime ?? null);
+
+  // "Workday Ended" OS notification; unset means show.
+  ipcRenderer.send('updateDesktopWorkdayEnded', settings?.notifications?.desktopWorkdayEnded !== false);
 
   updateSettingsReady(true);
   refreshCaptureDependentVisibility();

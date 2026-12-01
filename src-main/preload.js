@@ -46,6 +46,7 @@ const validSendChannels = [
   'updateWorkdays',
   'updateHoliday',
   'updateDayEndTime',
+  'updateDesktopWorkdayEnded',
   'audio-device-changed',
 
   // Chat
