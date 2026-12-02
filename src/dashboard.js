@@ -225,6 +225,10 @@ if (summarySubmitBtn) {
     summarySubmitBtn.innerHTML = '<div class="spinner-small"></div> Submitting...';
 
     const commentText = summaryCommentInput.value.trim();
+    // What this submit is about, read now: a sign-out while it is saved ends
+    // the run and clears the review state.
+    const run = finishDayRun;
+    const periodEnd = currentPeriodEndTime;
 
     const removeTaskIds = [];
     const taskProjectAssignments = [];
@@ -257,10 +261,13 @@ if (summarySubmitBtn) {
     saveFinalSummaryFunction(payload).then(() => {
       summarySubmitBtn.disabled = false;
       summarySubmitBtn.textContent = 'Submit';
+      // The run ended while the summary was saved (e.g. sign-out): nothing
+      // here belongs to the session that is signed in now.
+      if (finishDayRun !== run) return;
 
       ipcRenderer.send("summarySubmitted", {
         timestamp: Date.now(),
-        lastSummaryPeriodEnd: currentPeriodEndTime
+        lastSummaryPeriodEnd: periodEnd
       });
 
       // Main keeps recording paused until the day ends.
@@ -283,6 +290,7 @@ if (summarySubmitBtn) {
     }).catch((error) => {
       summarySubmitBtn.disabled = false;
       summarySubmitBtn.textContent = 'Submit';
+      if (finishDayRun !== run) return;
       console.error("Error submitting summary:", error);
       showBanner(`Error submitting summary: ${error.message}`, { title: 'Summary', sticky: true });
       
