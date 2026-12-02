@@ -1,0 +1,142 @@
+/**
+ * The dashboard's side of Finish Day: it asks main to pause on click and to
+ * undo the pause on every exit without a submit. A run that ended while its
+ * draft was still being generated (Setup opened, sign-out) must not open the
+ * review afterwards, with recording already running again.
+ */
+
+function fakeElement() {
+  const listeners = {};
+  const classes = new Set();
+  return {
+    listeners,
+    classes,
+    disabled: false,
+    style: {},
+    textContent: '',
+    innerHTML: '',
+    value: '',
+    classList: {
+      add: (name) => classes.add(name),
+      remove: (name) => classes.delete(name),
+      toggle: (name, force) => (force === undefined ? (classes.has(name) ? classes.delete(name) : classes.add(name)) : force ? classes.add(name) : classes.delete(name)),
+      contains: (name) => classes.has(name)
+    },
+    addEventListener: (type, listener) => { (listeners[type] = listeners[type] || []).push(listener); },
+    appendChild: () => {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    setAttribute: () => {}
+  };
+}
+
+describe('Finish Day in the dashboard', () => {
+  let dashboard;
+  let elements;
+  let sent;
+  let drafts;
+  let banners;
+
+  beforeEach(() => {
+    sent = [];
+    drafts = [];
+    banners = [];
+    elements = {
+      generateSummaryBtn: fakeElement(),
+      summaryOverlay: fakeElement(),
+      summaryCancelBtn: fakeElement()
+    };
+    elements.summaryOverlay.classes.add('hidden');
+    global.window = {
+      electronAPI: { send: (channel, payload) => sent.push([channel, payload]), invoke: async () => null, on: () => {} }
+    };
+    global.document = {
+      getElementById: (id) => elements[id] || null,
+      createElement: () => fakeElement(),
+      createDocumentFragment: () => fakeElement(),
+      addEventListener: () => {}
+    };
+    jest.isolateModules(() => {
+      jest.doMock('firebase/functions', () => ({
+        httpsCallable: (_functions, name) => () => {
+          if (name !== 'generateRawSummary') return Promise.resolve({ data: {} });
+          return new Promise((resolve, reject) => drafts.push({ resolve, reject }));
+        }
+      }));
+      jest.doMock('../../src/firebase.js', () => ({ functions: {} }));
+      jest.doMock('../../src/analytics.js', () => ({ logAnalyticsEvent: () => {} }));
+      jest.doMock('../../src/app-state.js', () => ({ getIsPaused: () => false }));
+      jest.doMock('../../src/notify.js', () => ({ showBanner: (message) => banners.push(message) }));
+      jest.doMock('../../src/summary-headline.js', () => ({ formatSummaryHeadline: () => 'Today' }));
+      dashboard = require('../../src/dashboard.js');
+    });
+  });
+
+  afterEach(() => {
+    delete global.window;
+    delete global.document;
+  });
+
+  const click = () => elements.generateSummaryBtn.listeners.click.forEach((listener) => listener());
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const draft = { data: { summaryId: 's1', period: { start: 1, end: 2 }, summaryTasks: [{ taskId: 't1', title: 'Work', minutes: 30 }], projects: [] } };
+
+  test('the click asks main for the review pause, and the draft opens the review', async () => {
+    click();
+    expect(sent).toContainEqual(['pauseUntilTomorrow', { source: 'finish-day' }]);
+    expect(elements.generateSummaryBtn.disabled).toBe(true);
+
+    drafts[0].resolve(draft);
+    await flush();
+    expect(elements.summaryOverlay.classes.has('hidden')).toBe(false);
+  });
+
+  test('cancelling the review asks main to undo the pause', async () => {
+    click();
+    drafts[0].resolve(draft);
+    await flush();
+    sent.length = 0;
+    elements.summaryCancelBtn.listeners.click.forEach((listener) => listener());
+    expect(sent).toEqual([['finishDay:restorePause', undefined]]);
+    expect(elements.generateSummaryBtn.disabled).toBe(false);
+  });
+
+  test('a draft that arrives after its run ended does not open the review', async () => {
+    click();
+    // Setup opened while the draft was generated.
+    dashboard.resetSummaryState();
+    expect(sent).toContainEqual(['finishDay:restorePause', undefined]);
+    sent.length = 0;
+
+    drafts[0].resolve(draft);
+    await flush();
+    expect(elements.summaryOverlay.classes.has('hidden')).toBe(true);
+    expect(sent).toEqual([]);
+    expect(banners).toEqual([]);
+  });
+
+  test('a failed draft after its run ended shows nothing either', async () => {
+    click();
+    dashboard.resetSummaryState({ signedOut: true });
+    sent.length = 0;
+
+    drafts[0].reject(new Error('offline'));
+    await flush();
+    expect(sent).toEqual([]);
+    expect(banners).toEqual([]);
+  });
+
+  test('a new run after an ended one works normally', async () => {
+    click();
+    dashboard.resetSummaryState();
+    click();
+    expect(drafts).toHaveLength(2);
+
+    drafts[0].resolve(draft);
+    await flush();
+    expect(elements.summaryOverlay.classes.has('hidden')).toBe(true);
+    drafts[1].resolve(draft);
+    await flush();
+    expect(elements.summaryOverlay.classes.has('hidden')).toBe(false);
+  });
+});

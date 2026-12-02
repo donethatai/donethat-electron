@@ -144,9 +144,9 @@ describe('Finish day pause', () => {
     expect(state.isPaused()).toBe(true);
   });
 
-  test('a pause that was already there is left alone, and a cancel keeps it', async () => {
+  test('a pause that already lasts the day is left alone, and a cancel keeps it', async () => {
     await initAt('2026-11-11T12:00:00');
-    state.pauseRecording(60 * 60 * 1000, null);
+    state.pauseForToday(null);
     const savedPause = { ...mocks.mockStore.store.pauseState };
 
     sendIpc('pauseUntilTomorrow', { source: 'finish-day' });
@@ -155,6 +155,61 @@ describe('Finish day pause', () => {
     sendIpc('finishDay:restorePause');
     expect(state.isPaused()).toBe(true);
     expect(mocks.mockStore.store.pauseState).toEqual(savedPause);
+  });
+
+  test('a shorter pause is extended for the review and comes back on cancel', async () => {
+    await initAt('2026-11-11T12:00:00');
+    state.pauseRecording(60 * 60 * 1000, null);
+    const savedPause = { ...mocks.mockStore.store.pauseState };
+
+    sendIpc('pauseUntilTomorrow', { source: 'finish-day' });
+    expect(mocks.mockStore.store.pauseState.reason).toBe('pause-today');
+    expect(mocks.mockStore.store.pauseState.endTime).toBeGreaterThan(savedPause.endTime);
+
+    jest.advanceTimersByTime(5 * 60 * 1000);
+    sendIpc('finishDay:restorePause');
+    expect(state.isPaused()).toBe(true);
+    expect(mocks.mockStore.store.pauseState).toEqual(savedPause);
+
+    // The hour then ends as it would have.
+    jest.advanceTimersByTime(55 * 60 * 1000);
+    expect(state.isPaused()).toBe(false);
+  });
+
+  test('a shorter pause and a submit: paused until the day ends', async () => {
+    await initAt('2026-11-11T12:00:00');
+    state.pauseRecording(60 * 60 * 1000, null);
+    sendIpc('pauseUntilTomorrow', { source: 'finish-day' });
+    sendIpc('summarySubmitted', { lastSummaryPeriodEnd: Date.now() });
+
+    jest.advanceTimersByTime(2 * 60 * 60 * 1000);
+    expect(state.isPaused()).toBe(true);
+    expect(mocks.mockStore.store.pauseState.reason).toBe('pause-today');
+  });
+
+  test('a short pause that runs out during the review: the review stays paused, a cancel resumes', async () => {
+    await initAt('2026-11-11T12:00:00');
+    state.pauseRecording(5 * 60 * 1000, null);
+    sendIpc('pauseUntilTomorrow', { source: 'finish-day' });
+
+    jest.advanceTimersByTime(10 * 60 * 1000);
+    expect(state.isPaused()).toBe(true);
+
+    sendIpc('finishDay:restorePause');
+    expect(state.isPaused()).toBe(false);
+  });
+
+  test('a review left open past the day end does not pause the new day on submit', async () => {
+    await initAt('2026-11-11T18:00:00');
+    const draftEnd = Date.now() - 60 * 1000;
+    sendIpc('pauseUntilTomorrow', { source: 'finish-day' });
+
+    // Overnight: the Finish Day pause ends with the day and recording resumes.
+    jest.advanceTimersByTime(15 * 60 * 60 * 1000);
+    expect(state.isPaused()).toBe(false);
+
+    sendIpc('summarySubmitted', { lastSummaryPeriodEnd: draftEnd });
+    expect(state.isPaused()).toBe(false);
   });
 
   test('a restore with no Finish day run open changes nothing', async () => {

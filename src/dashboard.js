@@ -46,9 +46,10 @@ let navigateToView;
 let showSpinner;
 let hideSpinner;
 let currentPeriodEndTime = null;
-// True from the Finish Day click until the run ends, so a
-// second click cannot start another draft or drop the first one's pause.
-let finishDayRunning = false;
+// The Finish Day run in progress, from the click until it ends, or null. A
+// second click cannot start another draft meanwhile, and a draft that arrives
+// after its run ended (e.g. Setup was opened while it was generated) is dropped.
+let finishDayRun = null;
 
 // Task-based state management
 let summaryTasks = [];       // {taskId, title, minutes, source, projectId, projectLabel}
@@ -92,9 +93,9 @@ function hideSummaryOverlay() {
   
   
 
-function setFinishDayRunning(running) {
-  finishDayRunning = running;
-  if (generateSummaryBtn) generateSummaryBtn.disabled = running;
+function setFinishDayRun(run) {
+  finishDayRun = run;
+  if (generateSummaryBtn) generateSummaryBtn.disabled = run !== null;
 }
 
 // Finish day pauses recording from the click until the summary is submitted,
@@ -102,14 +103,14 @@ function setFinishDayRunning(running) {
 // a Finish Day run without a submit ends here and asks main to put recording
 // back as it was; main only undoes the pause Finish day set, if it still stands.
 function endFinishDayWithoutSubmit() {
-  setFinishDayRunning(false);
+  setFinishDayRun(null);
   try { ipcRenderer.send('finishDay:restorePause'); } catch (_) {}
 }
 
   // Reset to initial state. On sign-out the Finish day pause is left for main
   // to drop with the session instead of being undone.
   function resetSummaryState({ signedOut = false } = {}) {
-    if (signedOut) setFinishDayRunning(false);
+    if (signedOut) setFinishDayRun(null);
     else endFinishDayWithoutSubmit();
     if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.add('hidden');
     const finishDayMessage = document.getElementById('finishDayMessage');
@@ -263,7 +264,7 @@ if (summarySubmitBtn) {
       });
 
       // Main keeps recording paused until the day ends.
-      setFinishDayRunning(false);
+      setFinishDayRun(null);
 
       logAnalyticsEvent('summary_submitted', {
           status: 'success',
@@ -297,8 +298,9 @@ if (summarySubmitBtn) {
   // Update the event listener for the generate summary button
   if (generateSummaryBtn) {
     generateSummaryBtn.addEventListener('click', async () => {
-      if (finishDayRunning) return;
-      setFinishDayRunning(true);
+      if (finishDayRun) return;
+      const run = {};
+      setFinishDayRun(run);
       if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.remove('hidden');
       const finishDayMessage = document.getElementById('finishDayMessage');
       if (finishDayMessage) finishDayMessage.classList.remove('hidden');
@@ -320,6 +322,8 @@ if (summarySubmitBtn) {
 
       generateRawSummaryFunction()
         .then((result) => {
+          // The run ended while its draft was generated: leave it.
+          if (finishDayRun !== run) return;
           if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.add('hidden');
           const finishDayMessage = document.getElementById('finishDayMessage');
           if (finishDayMessage) finishDayMessage.classList.add('hidden');
@@ -396,6 +400,7 @@ if (summarySubmitBtn) {
           });
         })
         .catch((error) => {
+          if (finishDayRun !== run) return;
           if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.add('hidden');
           const finishDayMessage = document.getElementById('finishDayMessage');
           if (finishDayMessage) finishDayMessage.classList.add('hidden');

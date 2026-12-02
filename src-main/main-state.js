@@ -20,7 +20,7 @@ const PAUSE_REASON_PAUSE_TODAY = 'pause-today';
 // Any other change to the pause drops it. Memory only: after a quit, crash or
 // update restart there is nothing to undo, so the saved pause lasts until the
 // day ends.
-let finishDayPauseHold = null; // { previousManualOverride }
+let finishDayPauseHold = null; // { previousManualOverride, previousPause: { endTime, reason } | null }
 // Defaults match the backend's (functions/src/settings.ts): every day, all day.
 let userWorkdays = [0, 1, 2, 3, 4, 5, 6]; // 0=Sun, 6=Sat
 let userWorkhours = { start: "00:00", end: "23:59" };
@@ -1343,9 +1343,28 @@ function _restoreFinishDayPause(source) {
   savePauseState();
   setManualOverrideWorkHours(hold.previousManualOverride);
   _scheduleNextWorkEndCheck();
+  // A shorter pause from before the click (e.g. an hour from the tray) that has
+  // not run out yet comes back as it was.
+  const previousRemainingMs = hold.previousPause ? hold.previousPause.endTime - Date.now() : 0;
+  if (previousRemainingMs > 0) {
+    pauseRecording(previousRemainingMs, null, hold.previousPause.reason);
+    return true;
+  }
   // Re-applies a work-hours pause when outside work hours, then adjusts recording.
   _validateState();
   return true;
+}
+
+// The current pause runs at least until the logical day ends.
+function _pauseLastsToDayEnd(now = new Date()) {
+  return isPaused() && pauseState.endTime.getTime() >= _nextDayEnd(now).getTime();
+}
+
+// Whether a time falls in the current logical day. Unknown times count as today.
+function _isInCurrentLogicalDay(time, now = new Date()) {
+  const date = new Date(time);
+  if (time === null || time === undefined || Number.isNaN(date.getTime())) return true;
+  return _nextDayEnd(date).getTime() === _nextDayEnd(now).getTime();
 }
 
 // Function to load pause state using electron-store
@@ -1706,21 +1725,25 @@ function setupIPCHandlers() {
   });
 
   // From dashboard. Finish day sends { source: 'finish-day' } on its click:
-  // recording pauses while the summary is drafted and reviewed, unless it is
-  // already paused (that pause, set by the user or work hours, is left alone).
-  // 'summarySubmitted' keeps it; 'finishDay:restorePause' undoes it; logout and
-  // the next start drop it.
+  // recording pauses until the day ends while the summary is drafted and
+  // reviewed. A pause that already lasts that long is left alone; a shorter one
+  // (the user's hour, work hours) is extended and comes back as it was if the
+  // review ends without a submit. 'summarySubmitted' keeps the pause;
+  // 'finishDay:restorePause' undoes it; logout and the next start drop the hold.
   ipcMain.on('pauseUntilTomorrow', (event, options) => {
     if (!isManualPauseAllowed()) {
       return;
     }
     const fromFinishDay = options?.source === 'finish-day';
-    if (fromFinishDay && isPaused()) return;
+    if (fromFinishDay && _pauseLastsToDayEnd()) return;
     const mainWindow = event.sender.getOwnerBrowserWindow();
     const previousManualOverride = manualOverrideWorkHours;
+    const previousPause = isPaused()
+      ? { endTime: pauseState.endTime.getTime(), reason: pauseState.reason }
+      : null;
     pauseForToday(mainWindow);
     if (fromFinishDay && isPaused() && pauseState.reason === PAUSE_REASON_PAUSE_TODAY) {
-      finishDayPauseHold = { previousManualOverride };
+      finishDayPauseHold = { previousManualOverride, previousPause };
     }
   });
 
@@ -1751,9 +1774,11 @@ function setupIPCHandlers() {
   // Listen for summary submission events
   ipcMain.on('summarySubmitted', (event, data) => {
     // The summary is in: recording stays paused until the day ends. The pause
-    // from the click stands; if it was undone meanwhile, pause now.
+    // from the click stands; if it was undone or cut short meanwhile, pause
+    // now, but only while the draft's day is still today: a review left open
+    // past the day end must not pause the new day.
     finishDayPauseHold = null;
-    if (isManualPauseAllowed() && !isPaused()) {
+    if (isManualPauseAllowed() && !_pauseLastsToDayEnd() && _isInCurrentLogicalDay(data?.lastSummaryPeriodEnd)) {
       pauseForToday(event?.sender?.getOwnerBrowserWindow?.() || null);
     }
     // Check if we received the period end time
