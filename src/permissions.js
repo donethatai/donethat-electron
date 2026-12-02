@@ -610,9 +610,20 @@ function registerCaptureToggle(source, checkbox, onChange) {
 }
 
 /**
+ * Whether the Setup panel's toggle for a source is disabled right now (an
+ * organization lock, Wayland for active applications, meeting audio without the
+ * microphone), so the web app's setup flow follows the same rules.
+ */
+function isCaptureToggleDisabled(source) {
+  const toggle = captureToggles[source];
+  return !toggle || toggle.checkbox.disabled === true;
+}
+
+/**
  * Sets a recording source as if its Setup toggle were clicked: saves the
  * setting, then raises the OS prompt or opens System Settings where the toggle
- * does. Callers check organization locks first; the handler refuses them too.
+ * does. Callers check isCaptureToggleDisabled first; the handler refuses
+ * organization locks too.
  * @returns {Promise<boolean>} whether the toggle ended up in the asked state
  */
 async function setCaptureSource(source, enabled) {
@@ -895,6 +906,7 @@ function requestSystemAudioPermission(shouldOpenSettings = true) {
 module.exports = {
   initializePermissions,
   setCaptureSource,
+  isCaptureToggleDisabled,
   requestMicrophonePermission,
   requestWindowsPermission
 };

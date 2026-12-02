@@ -144,8 +144,9 @@ function buildSourcesState(input = {}) {
 }
 
 /**
- * Checks a "desktop:sources-set" payload from the web app and whether the
- * change may be made. The web app is trusted, but its input is still checked.
+ * Checks a "desktop:sources-set" payload from the web app. The web app is
+ * trusted, but its input is still checked. Whether the toggle may change at all
+ * is the Setup panel's call (isCaptureToggleDisabled in permissions.js).
  *
  * @returns {{ok: true, source: string, enabled: boolean} | {ok: false, error: string, source?: string}}
  */
@@ -157,20 +158,9 @@ function decideSourcesSet(payload, ctx = {}) {
   if (!isSourceName(source) || typeof enabled !== 'boolean') {
     return { ok: false, error: 'invalid-payload' };
   }
-
-  const managedLocks = ctx.managedLocks || {};
-  if (managedLocks[source] === true) return { ok: false, error: 'managed', source };
-
-  const platform = normalizePlatform(ctx.platform);
-  if (source === 'windows' && enabled && platform === 'linux' && ctx.wayland === true) {
-    return { ok: false, error: 'unavailable', source };
-  }
+  // The Setup panel hides nearby networks without the rollout flag.
   if (source === 'location' && ctx.locationFeatureEnabled !== true) {
     return { ok: false, error: 'unavailable', source };
-  }
-  // Same rule as the Setup panel: meeting audio needs the microphone on.
-  if (source === 'systemAudio' && enabled && (ctx.inputData || {}).audio !== true) {
-    return { ok: false, error: 'requires-microphone', source };
   }
 
   return { ok: true, source, enabled };
@@ -191,36 +181,10 @@ function isSourcesSetNoop(decision, state) {
   return info.permission === 'granted' || info.permission === 'not-needed';
 }
 
-const SOURCES_SET_MIN_INTERVAL_MS = 2000;
-
-/**
- * At most one effective set per source every SOURCES_SET_MIN_INTERVAL_MS, and
- * never two at once for the same source (one may wait on an OS prompt).
- */
-function createSourcesSetLimiter({ now = Date.now, minIntervalMs = SOURCES_SET_MIN_INTERVAL_MS } = {}) {
-  const lastStartedAt = new Map();
-  const inFlight = new Set();
-  return {
-    tryBegin(source) {
-      if (inFlight.has(source)) return false;
-      const last = lastStartedAt.get(source);
-      if (last !== undefined && now() - last < minIntervalMs) return false;
-      lastStartedAt.set(source, now());
-      inFlight.add(source);
-      return true;
-    },
-    end(source) {
-      inFlight.delete(source);
-    }
-  };
-}
-
 module.exports = {
   SOURCE_NAMES,
-  SOURCES_SET_MIN_INTERVAL_MS,
   isSourceName,
   buildSourcesState,
   decideSourcesSet,
-  isSourcesSetNoop,
-  createSourcesSetLimiter
+  isSourcesSetNoop
 };

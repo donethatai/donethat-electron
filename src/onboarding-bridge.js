@@ -14,7 +14,7 @@
 
 const ipcRenderer = window.electronAPI;
 const { getCaptureSourceSettings } = require('./settings.js');
-const { setCaptureSource } = require('./permissions.js');
+const { setCaptureSource, isCaptureToggleDisabled } = require('./permissions.js');
 const {
   isAuthenticated,
   hasScreenCapturePermission,
@@ -28,8 +28,7 @@ const {
 const {
   buildSourcesState,
   decideSourcesSet,
-  isSourcesSetNoop,
-  createSourcesSetLimiter
+  isSourcesSetNoop
 } = require('./onboarding-sources.js');
 
 const ONBOARDING_BRIDGE_CHANNELS = new Set([
@@ -41,7 +40,6 @@ const ONBOARDING_BRIDGE_CHANNELS = new Set([
 const SOURCES_STATE_PUSH_DELAY_MS = 250;
 // What the page may learn about a failed screenshot test (main logs the detail).
 const SCREENSHOT_TEST_ERRORS = new Set(['command-not-found', 'timeout', 'no-screenshot', 'not-linux', 'failed']);
-const sourcesSetLimiter = createSourcesSetLimiter();
 
 // Once the page has asked for the sources, permission and toggle changes made
 // anywhere (System Settings, the Setup panel) are pushed to it as they land.
@@ -112,14 +110,8 @@ async function handleSourcesSet(payload, send) {
     await sendSourcesState(send, 'not-logged-in');
     return;
   }
-  const { inputData, managedLocks, locationFeatureEnabled } = getCaptureSourceSettings();
-  const decision = decideSourcesSet(payload, {
-    platform: window.electronAPI.platform,
-    wayland: !!window.electronAPI.isWayland,
-    inputData,
-    managedLocks,
-    locationFeatureEnabled
-  });
+  const { locationFeatureEnabled } = getCaptureSourceSettings();
+  const decision = decideSourcesSet(payload, { locationFeatureEnabled });
   if (!decision.ok) {
     await sendSourcesState(send, decision.error);
     return;
@@ -131,16 +123,13 @@ async function handleSourcesSet(payload, send) {
     send('desktop:sources-state', current);
     return;
   }
-  if (!sourcesSetLimiter.tryBegin(decision.source)) {
-    send('desktop:sources-state', { ...current, error: 'too-soon' });
+  // The Setup panel's toggle is the rule: what it does not allow, neither does this.
+  if (isCaptureToggleDisabled(decision.source)) {
+    const managed = current.sources[decision.source]?.managed === true;
+    send('desktop:sources-state', { ...current, error: managed ? 'managed' : 'unavailable' });
     return;
   }
-  let applied = false;
-  try {
-    applied = await setCaptureSource(decision.source, decision.enabled);
-  } finally {
-    sourcesSetLimiter.end(decision.source);
-  }
+  const applied = await setCaptureSource(decision.source, decision.enabled);
   await sendSourcesState(send, applied ? null : 'not-applied');
 }
 

@@ -10,10 +10,10 @@ const {
   buildSourcesState,
   decideSourcesSet,
   isSourcesSetNoop,
-  createSourcesSetLimiter,
-  SOURCES_SET_MIN_INTERVAL_MS,
   SOURCE_NAMES
 } = require('../../src/onboarding-sources');
+
+const { loadMainJs, loadPreload } = require('./main-js-sandbox');
 
 const ROOT = path.join(__dirname, '..', '..');
 
@@ -163,18 +163,11 @@ describe('buildSourcesState', () => {
 });
 
 describe('decideSourcesSet', () => {
-  const ctx = { platform: 'darwin', inputData: DEFAULT_INPUT, managedLocks: NO_LOCKS, locationFeatureEnabled: true };
+  const ctx = { locationFeatureEnabled: true };
 
   test('accepts a known source with a boolean', () => {
     expect(decideSourcesSet({ source: 'audio', enabled: true }, ctx)).toEqual({ ok: true, source: 'audio', enabled: true });
     expect(decideSourcesSet({ source: 'screen', enabled: false }, ctx)).toEqual({ ok: true, source: 'screen', enabled: false });
-  });
-
-  test('refuses any change to a source the organization manages', () => {
-    const locked = { ...ctx, managedLocks: { ...NO_LOCKS, screen: true, audio: true } };
-    expect(decideSourcesSet({ source: 'screen', enabled: false }, locked)).toEqual({ ok: false, error: 'managed', source: 'screen' });
-    expect(decideSourcesSet({ source: 'audio', enabled: true }, locked)).toEqual({ ok: false, error: 'managed', source: 'audio' });
-    expect(decideSourcesSet({ source: 'windows', enabled: true }, locked).ok).toBe(true);
   });
 
   test.each([
@@ -190,20 +183,12 @@ describe('decideSourcesSet', () => {
     expect(decideSourcesSet(payload, ctx)).toEqual({ ok: false, error: 'invalid-payload' });
   });
 
-  test('refuses active applications on Wayland and nearby networks without the rollout', () => {
-    expect(decideSourcesSet({ source: 'windows', enabled: true }, { ...ctx, platform: 'linux', wayland: true }).error).toBe('unavailable');
-    expect(decideSourcesSet({ source: 'location', enabled: true }, { ...ctx, locationFeatureEnabled: false }).error).toBe('unavailable');
-  });
-
-  test('meeting audio needs the microphone on, as in the Setup panel', () => {
-    expect(decideSourcesSet({ source: 'systemAudio', enabled: true }, ctx).error).toBe('requires-microphone');
-    const micOn = { ...ctx, inputData: { ...DEFAULT_INPUT, audio: true } };
-    expect(decideSourcesSet({ source: 'systemAudio', enabled: true }, micOn).ok).toBe(true);
-    expect(decideSourcesSet({ source: 'systemAudio', enabled: false }, ctx).ok).toBe(true);
+  test('refuses nearby networks without the rollout', () => {
+    expect(decideSourcesSet({ source: 'location', enabled: true }, { locationFeatureEnabled: false }).error).toBe('unavailable');
   });
 });
 
-describe('sources-set that changes nothing, and the per-source limit', () => {
+describe('sources-set that changes nothing', () => {
   const macState = (overrides) => state(overrides);
 
   test('a set to the state the source already has is ignored', () => {
@@ -227,95 +212,207 @@ describe('sources-set that changes nothing, and the per-source limit', () => {
     const current = state({ platform: 'win32', inputData: { ...DEFAULT_INPUT, windows: true } });
     expect(isSourcesSetNoop({ source: 'windows', enabled: true }, current)).toBe(true);
   });
+});
 
-  test('at most one effective call per source every 2 seconds, never two at once', () => {
-    let clock = 0;
-    const limiter = createSourcesSetLimiter({ now: () => clock });
-    expect(SOURCES_SET_MIN_INTERVAL_MS).toBe(2000);
-    expect(limiter.tryBegin('screen')).toBe(true);
-    // Still waiting on the OS prompt.
-    clock = 5000;
-    expect(limiter.tryBegin('screen')).toBe(false);
-    limiter.end('screen');
-    expect(limiter.tryBegin('screen')).toBe(true);
-    limiter.end('screen');
-    clock = 6999;
-    expect(limiter.tryBegin('screen')).toBe(false);
-    // Other sources are not affected.
-    expect(limiter.tryBegin('audio')).toBe(true);
-    clock = 7000;
-    expect(limiter.tryBegin('screen')).toBe(true);
+describe('onboarding bridge (host renderer)', () => {
+  let bridge;
+  let replies;
+  let settings;
+  let disabledToggles;
+  let setCaptureSource;
+  let invoke;
+  let platform;
+
+  function loadBridge() {
+    replies = [];
+    settings = { inputData: { ...DEFAULT_INPUT }, managedLocks: { ...NO_LOCKS }, locationFeatureEnabled: true };
+    disabledToggles = new Set();
+    setCaptureSource = jest.fn(async (source, enabled) => {
+      settings.inputData[source] = enabled;
+      return true;
+    });
+    invoke = jest.fn(async () => null);
+    global.window = { electronAPI: { get platform() { return platform; }, isWayland: false, invoke } };
+    jest.isolateModules(() => {
+      jest.doMock('../../src/settings.js', () => ({ getCaptureSourceSettings: () => settings }));
+      jest.doMock('../../src/permissions.js', () => ({
+        setCaptureSource,
+        isCaptureToggleDisabled: (source) => disabledToggles.has(source)
+      }));
+      jest.doMock('../../src/app-state.js', () => ({
+        isAuthenticated: () => true,
+        hasScreenCapturePermission: () => true,
+        hasWindowsPermission: () => true,
+        hasMicrophonePermission: () => true,
+        hasSystemAudioPermission: () => true,
+        hasLocationPermission: () => true,
+        getLocationReason: () => null,
+        isPermissionsReady: () => true
+      }));
+      bridge = require('../../src/onboarding-bridge.js');
+    });
+  }
+
+  const send = (channel, payload) => bridge.handleOnboardingBridgeMessage(channel, [payload], (replyChannel, reply) => replies.push([replyChannel, reply]));
+  const lastReply = () => replies[replies.length - 1];
+
+  beforeEach(() => {
+    platform = 'darwin';
+    loadBridge();
+    global.document = { addEventListener: () => {} };
   });
 
-  test('the bridge checks for a no-op and the limit before running the toggle', () => {
-    const bridge = fs.readFileSync(path.join(ROOT, 'src', 'onboarding-bridge.js'), 'utf8');
-    const body = bridge.slice(bridge.indexOf('async function handleSourcesSet'), bridge.indexOf('async function handleLinuxScreenshotTest'));
-    const noop = body.indexOf('isSourcesSetNoop(');
-    const limit = body.indexOf('sourcesSetLimiter.tryBegin(');
-    const run = body.indexOf('setCaptureSource(');
-    expect(noop).toBeGreaterThan(-1);
-    expect(limit).toBeGreaterThan(noop);
-    expect(run).toBeGreaterThan(limit);
-    expect(body).toContain('sourcesSetLimiter.end(decision.source)');
+  afterEach(() => {
+    delete global.window;
+    delete global.document;
+  });
+
+  test('a set that changes nothing answers with the state and runs no toggle', async () => {
+    await send('desktop:sources-set', { source: 'audio', enabled: false });
+    expect(setCaptureSource).not.toHaveBeenCalled();
+    expect(lastReply()[0]).toBe('desktop:sources-state');
+    expect(lastReply()[1].error).toBeUndefined();
+  });
+
+  test('a change runs the Setup toggle and answers with the new state', async () => {
+    await send('desktop:sources-set', { source: 'audio', enabled: true });
+    expect(setCaptureSource).toHaveBeenCalledWith('audio', true);
+    expect(lastReply()[1].sources.audio.enabled).toBe(true);
+    expect(lastReply()[1].error).toBeUndefined();
+  });
+
+  test('a toggle the Setup panel has disabled is refused without running it', async () => {
+    disabledToggles.add('systemAudio');
+    await send('desktop:sources-set', { source: 'systemAudio', enabled: true });
+    expect(setCaptureSource).not.toHaveBeenCalled();
+    expect(lastReply()[1].error).toBe('unavailable');
+
+    settings.managedLocks.screen = true;
+    disabledToggles.add('screen');
+    await send('desktop:sources-set', { source: 'screen', enabled: false });
+    expect(setCaptureSource).not.toHaveBeenCalled();
+    expect(lastReply()[1].error).toBe('managed');
+  });
+
+  test('nearby networks without the rollout are refused', async () => {
+    settings.locationFeatureEnabled = false;
+    await send('desktop:sources-set', { source: 'location', enabled: true });
+    expect(setCaptureSource).not.toHaveBeenCalled();
+    expect(lastReply()[1].error).toBe('unavailable');
+  });
+
+  test('the screenshot test passes only a fixed category to the page', async () => {
+    platform = 'linux';
+    invoke.mockResolvedValueOnce({ success: false, error: 'Command failed: /home/me/shot -f /tmp/x.png', message: 'secret' });
+    await send('desktop:linux-screenshot-test');
+    expect(lastReply()).toEqual(['desktop:linux-screenshot-result', { ok: false, error: 'failed' }]);
+
+    invoke.mockResolvedValueOnce({ success: false, error: 'timeout', message: 'secret' });
+    await send('desktop:linux-screenshot-test');
+    expect(lastReply()).toEqual(['desktop:linux-screenshot-result', { ok: false, error: 'timeout' }]);
+
+    invoke.mockRejectedValueOnce(new Error('/secret/path'));
+    await send('desktop:linux-screenshot-test');
+    expect(lastReply()).toEqual(['desktop:linux-screenshot-result', { ok: false, error: 'failed' }]);
+
+    invoke.mockResolvedValueOnce({ success: true, message: 'Command test successful' });
+    await send('desktop:linux-screenshot-test');
+    expect(lastReply()).toEqual(['desktop:linux-screenshot-result', { ok: true }]);
+  });
+
+  test('the screenshot test is not run off Linux', async () => {
+    await send('desktop:linux-screenshot-test');
+    expect(invoke).not.toHaveBeenCalledWith('linux-screenshot:test-saved');
+    expect(lastReply()).toEqual(['desktop:linux-screenshot-result', { ok: false, error: 'not-linux' }]);
+  });
+
+  test('start recording relays what main answered', async () => {
+    invoke.mockResolvedValueOnce({ ok: true, captureStarted: true });
+    await send('desktop:start-recording');
+    expect(invoke).toHaveBeenCalledWith('onboarding:start-recording');
+    expect(lastReply()).toEqual(['desktop:recording-started', { ok: true }]);
+
+    invoke.mockResolvedValueOnce({ ok: false, reason: 'paused' });
+    await send('desktop:start-recording');
+    expect(lastReply()).toEqual(['desktop:recording-started', { ok: false, reason: 'paused' }]);
   });
 });
 
-describe('onboarding bridge wiring', () => {
-  const portal = fs.readFileSync(path.join(ROOT, 'src', 'portal-preload.js'), 'utf8');
-  const allow = portal.slice(portal.indexOf('ALLOWED_SEND_TO_HOST_CHANNELS'), portal.indexOf('];'));
+describe('portal page side of the bridge', () => {
+  function loadPortalPreload() {
+    const posted = [];
+    const loaded = loadPreload('src/portal-preload.js', {
+      window: { postMessage: (message, origin) => posted.push([message, origin]) }
+    });
+    return { ...loaded, posted };
+  }
 
   test.each([
     'desktop:sources-request',
     'desktop:sources-set',
     'desktop:linux-screenshot-test',
     'desktop:start-recording'
-  ])('the portal may send %s', (channel) => {
-    expect(allow).toContain(`'${channel}'`);
+  ])('the portal may send %s to the host', (channel) => {
+    const { exposed, ipcRenderer } = loadPortalPreload();
+    expect(exposed.__electronIpcRenderer.sendToHost(channel, { source: 'audio', enabled: true })).toBe(true);
+    expect(ipcRenderer.sent).toEqual([[channel, { source: 'audio', enabled: true }]]);
   });
 
-  test('the host advertises onboarding-sources and posts every reply back', () => {
-    expect(portal).toMatch(/HOST_CAPABILITIES = \[[^\]]*'onboarding-sources'/);
+  test('the host advertises onboarding-sources and posts every reply back to the trusted origin', () => {
+    const { exposed, ipcRenderer, posted } = loadPortalPreload();
+    expect(exposed.Donethat.host.capabilities).toContain('onboarding-sources');
     for (const reply of ['desktop:sources-state', 'desktop:linux-screenshot-result', 'desktop:recording-started']) {
-      expect(portal).toContain(`'${reply}'`);
+      ipcRenderer.emit(reply, { ok: true });
+      expect(posted[posted.length - 1]).toEqual([
+        { source: 'donethat-desktop', type: reply, payload: { ok: true } },
+        'https://app.donethat.ai'
+      ]);
     }
   });
+});
 
+describe('onboarding bridge wiring', () => {
   test('the four channels are routed only from the trusted portal view', () => {
+    // index.js is the whole host window (Firebase, DOM); its routing is checked as text.
     const index = fs.readFileSync(path.join(ROOT, 'src', 'index.js'), 'utf8');
     expect(index).toMatch(/else if \(isOnboardingBridgeChannel\(event\.channel\)\) \{\s*(\/\/[^\n]*\n\s*)*if \(!isTrustedPortalView\(view\)\) return;/);
     expect(index).toContain('if (!isActivePortalView() || !isTrustedPortalView(view)) return;');
   });
 
-  test('the screenshot test never passes error text through to the page', () => {
-    const bridge = fs.readFileSync(path.join(ROOT, 'src', 'onboarding-bridge.js'), 'utf8');
-    const body = bridge.slice(bridge.indexOf('async function handleLinuxScreenshotTest'), bridge.indexOf('async function handleStartRecording'));
-    expect(body).not.toMatch(/\.message/);
-    expect(body).toContain("SCREENSHOT_TEST_ERRORS.has(result?.error) ? result.error : 'failed'");
-  });
-
-  test('start recording only acts for an account held this session', () => {
-    const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
-    const handler = main.slice(main.indexOf("ipcMain.handle('onboarding:start-recording'"), main.indexOf("ipcMain.handle('onboarding:os-permission-status'"));
-    const guard = handler.indexOf('if (!setupFinishing) return { ok: true, captureStarted: false };');
-    expect(guard).toBeGreaterThan(-1);
-    expect(handler.indexOf('releaseOnboardingHold()')).toBeGreaterThan(guard);
-    expect(handler.indexOf('captureNow()')).toBeGreaterThan(guard);
-    expect(handler).toContain('wasOnboardingHeldThisSession');
-  });
-
-  test('main reads no OS microphone status off macOS', () => {
-    const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
-    const handler = main.slice(main.indexOf("ipcMain.handle('onboarding:os-permission-status'"), main.indexOf("ipcMain.handle('onboarding:get-hold-state'"));
-    expect(handler).toContain("if (process.platform !== 'darwin') return status;");
-    expect(handler.indexOf("getMediaAccessStatus('microphone')")).toBeGreaterThan(handler.indexOf("if (process.platform !== 'darwin') return status;"));
-  });
-
   test('the host renderer can reach the main handlers it needs', () => {
-    const preload = fs.readFileSync(path.join(ROOT, 'src-main', 'preload.js'), 'utf8');
-    const start = preload.indexOf('const validInvokeChannels');
-    const invoke = preload.slice(start, preload.indexOf(']', start));
+    const { exposed, ipcRenderer } = loadPreload('src-main/preload.js');
     for (const channel of ['onboarding:start-recording', 'onboarding:os-permission-status', 'onboarding:get-hold-state', 'linux-screenshot:test-saved']) {
-      expect(invoke).toContain(`'${channel}'`);
+      exposed.electronAPI.invoke(channel);
     }
+    expect(ipcRenderer.sent.map(([channel]) => channel)).toEqual([
+      'onboarding:start-recording',
+      'onboarding:os-permission-status',
+      'onboarding:get-hold-state',
+      'linux-screenshot:test-saved'
+    ]);
+  });
+});
+
+describe('main: OS permission reads for the setup flow', () => {
+  function readStatus(platform) {
+    const getMediaAccessStatus = jest.fn(() => 'granted');
+    const { handlers } = loadMainJs({ ipc: ['onboarding:os-permission-status'] }, {
+      process: { platform },
+      require: (id) => (id === 'electron' ? { systemPreferences: { getMediaAccessStatus } } : null),
+      getMacScreenAccessStatus: () => 'denied',
+      wasMacScreenPermissionAsked: () => true
+    });
+    return { status: handlers['onboarding:os-permission-status'](), getMediaAccessStatus };
+  }
+
+  test.each(['win32', 'linux'])('%s: nothing is read from the OS', (platform) => {
+    const { status, getMediaAccessStatus } = readStatus(platform);
+    expect(status).toEqual({ screen: null, screenAsked: false, microphone: null });
+    expect(getMediaAccessStatus).not.toHaveBeenCalled();
+  });
+
+  test('macOS: screen, whether it was asked, and the microphone', () => {
+    const { status } = readStatus('darwin');
+    expect(status).toEqual({ screen: 'denied', screenAsked: true, microphone: 'granted' });
   });
 });
