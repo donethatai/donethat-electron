@@ -107,10 +107,21 @@ function endFinishDayWithoutSubmit() {
   try { ipcRenderer.send('finishDay:restorePause'); } catch (_) {}
 }
 
+// While a submit is being saved, the review cannot be cancelled or closed:
+// the summary may already be in.
+function setSubmitInFlight(run, inFlight) {
+  run.submitting = inFlight;
+  if (summaryCancelBtn) summaryCancelBtn.disabled = inFlight;
+  if (summaryCloseBtn) summaryCloseBtn.disabled = inFlight;
+}
+
   // Reset to initial state. On sign-out the Finish day pause is left for main
-  // to drop with the session instead of being undone.
+  // to drop with the session instead of being undone. Anything else (Setup
+  // opening) during a submit leaves the run to the submit: a saved summary
+  // keeps the pause, a failed one undoes it.
   function resetSummaryState({ signedOut = false } = {}) {
     if (signedOut) setFinishDayRun(null);
+    else if (finishDayRun?.submitting) finishDayRun.closedDuringSubmit = true;
     else endFinishDayWithoutSubmit();
     if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.add('hidden');
     const finishDayMessage = document.getElementById('finishDayMessage');
@@ -149,6 +160,7 @@ function endFinishDayWithoutSubmit() {
 // Add event listeners for summary overlay buttons
 if (summaryCloseBtn) {
   summaryCloseBtn.addEventListener('click', () => {
+    if (finishDayRun?.submitting) return;
     hideSummaryOverlay();
     endFinishDayWithoutSubmit();
   });
@@ -156,6 +168,7 @@ if (summaryCloseBtn) {
 
 if (summaryCancelBtn) {
   summaryCancelBtn.addEventListener('click', () => {
+    if (finishDayRun?.submitting) return;
     hideSummaryOverlay();
     endFinishDayWithoutSubmit();
   });
@@ -229,6 +242,7 @@ if (summarySubmitBtn) {
     // the run and clears the review state.
     const run = finishDayRun;
     const periodEnd = currentPeriodEndTime;
+    if (run) setSubmitInFlight(run, true);
 
     const removeTaskIds = [];
     const taskProjectAssignments = [];
@@ -261,6 +275,7 @@ if (summarySubmitBtn) {
     saveFinalSummaryFunction(payload).then(() => {
       summarySubmitBtn.disabled = false;
       summarySubmitBtn.textContent = 'Submit';
+      if (run) setSubmitInFlight(run, false);
       // The run ended while the summary was saved (e.g. sign-out): nothing
       // here belongs to the session that is signed in now.
       if (finishDayRun !== run) return;
@@ -290,7 +305,10 @@ if (summarySubmitBtn) {
     }).catch((error) => {
       summarySubmitBtn.disabled = false;
       summarySubmitBtn.textContent = 'Submit';
+      if (run) setSubmitInFlight(run, false);
       if (finishDayRun !== run) return;
+      // The review was closed meanwhile (Setup opened): nothing was submitted.
+      if (run && run.closedDuringSubmit) endFinishDayWithoutSubmit();
       console.error("Error submitting summary:", error);
       showBanner(`Error submitting summary: ${error.message}`, { title: 'Summary', sticky: true });
       
