@@ -33,6 +33,11 @@ describe('resend cooldown', () => {
     expect(resendCooldownRemainingMs(sentAt, sentAt + 2 * RESEND_COOLDOWN_MS)).toBe(0);
   });
 
+  test('a send time in the future (clock moved back) leaves no wait', () => {
+    expect(resendCooldownRemainingMs(sentAt + 60 * 60 * 1000, sentAt)).toBe(0);
+    expect(canResendVerification(sentAt + 1, sentAt)).toBe(true);
+  });
+
   test('button label counts down in whole seconds', () => {
     expect(resendButtonLabel(0)).toBe('Resend email');
     expect(resendButtonLabel(59_001)).toBe('Resend email (60s)');

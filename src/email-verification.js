@@ -9,8 +9,9 @@ const AUTO_SEND_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 const TOO_MANY_REQUESTS = 'auth/too-many-requests';
 
+// A send time in the future means the clock moved back: no wait then.
 function resendCooldownRemainingMs(lastSentAt, now) {
-  if (!Number.isFinite(lastSentAt)) return 0;
+  if (!Number.isFinite(lastSentAt) || lastSentAt > now) return 0;
   return Math.max(0, lastSentAt + RESEND_COOLDOWN_MS - now);
 }
 
