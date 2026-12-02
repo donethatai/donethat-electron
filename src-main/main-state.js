@@ -29,11 +29,13 @@ let userHoliday = null; // Active holiday window, or null when none configured
 let userDayEndTime = null; // "HH:MM" day end from settings (org policy applied), or null when unset
 let lastSummaryTimestamp = null;
 // New accounts wait for setup before recording (see onboardingHold.js). The
-// last known hold is kept per account (ONBOARDING_HOLD_STORE_KEY), so a held
-// account starts held on the next launch; an account with nothing stored, which
-// is every existing one, never starts held.
+// held account is kept on disk (ONBOARDING_HOLD_STORE_KEY), so it starts held on
+// the next launch, before its settings arrive; any other account, which is
+// every existing one, never starts held.
 const onboardingHold = createOnboardingHold();
-const ONBOARDING_HOLD_STORE_KEY = 'onboardingHoldByUid'; // { [uid]: { held: true, until } }
+const ONBOARDING_HOLD_STORE_KEY = 'onboardingHold'; // { uid, until }: the held account, if any
+// Per-uid map written by builds before this one was released; ignored and removed.
+const LEGACY_ONBOARDING_HOLD_STORE_KEY = 'onboardingHoldByUid';
 const MAX_TIMER_DELAY_MS = 2147483647;
 let onboardingHoldExpiryTimer = null;
 let lastOnboardingHoldActive = false;
@@ -643,6 +645,7 @@ async function initState(options = {}) {
     // Load saved states
     loadWorkSettings();
     loadSummaryTimestamp();
+    dropLegacyOnboardingHolds();
 
     resume();
     
@@ -2764,23 +2767,19 @@ function resetSessionState() {
   syncOnboardingHold('logout', { adjust: false });
 }
 
-function readPersistedOnboardingHolds() {
+// The stored hold for uid ({ until }), or null when uid is not the held account.
+function readPersistedOnboardingHold(uid) {
   const saved = safeStoreOperation(() => (store ? store.get(ONBOARDING_HOLD_STORE_KEY) : null), 'read onboarding hold');
-  return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+  if (!uid || !saved || typeof saved !== 'object' || saved.uid !== uid) return null;
+  return { until: saved.until ?? null };
 }
 
 function forgetPersistedOnboardingHold(uid) {
-  if (!uid || !store) return;
-  const saved = readPersistedOnboardingHolds();
-  if (!Object.prototype.hasOwnProperty.call(saved, uid)) return;
-  const { [uid]: _removed, ...rest } = saved;
-  safeStoreOperation(() => {
-    if (Object.keys(rest).length === 0) store.delete(ONBOARDING_HOLD_STORE_KEY);
-    else store.set(ONBOARDING_HOLD_STORE_KEY, rest);
-  }, 'forget onboarding hold');
+  if (!store || !readPersistedOnboardingHold(uid)) return;
+  safeStoreOperation(() => store.delete(ONBOARDING_HOLD_STORE_KEY), 'forget onboarding hold');
 }
 
-// Keeps only held accounts on disk, and writes only when that changes: an
+// Keeps the held account on disk, and writes only when that changes: an
 // account that is never held never touches the store.
 function persistOnboardingHold() {
   const uid = onboardingHold.getAccountUid();
@@ -2790,10 +2789,17 @@ function persistOnboardingHold() {
     return;
   }
   const until = onboardingHold.expiresAt();
-  const saved = readPersistedOnboardingHolds();
-  const current = saved[uid];
-  if (current && current.held === true && (current.until ?? null) === until) return;
-  safeStoreOperation(() => store.set(ONBOARDING_HOLD_STORE_KEY, { ...saved, [uid]: { held: true, until } }), 'save onboarding hold');
+  const current = readPersistedOnboardingHold(uid);
+  if (current && current.until === until) return;
+  safeStoreOperation(() => store.set(ONBOARDING_HOLD_STORE_KEY, { uid, until }), 'save onboarding hold');
+}
+
+function dropLegacyOnboardingHolds() {
+  safeStoreOperation(() => {
+    if (store && store.get(LEGACY_ONBOARDING_HOLD_STORE_KEY) !== undefined) {
+      store.delete(LEGACY_ONBOARDING_HOLD_STORE_KEY);
+    }
+  }, 'drop legacy onboarding holds');
 }
 
 function scheduleOnboardingHoldExpiry() {
@@ -2832,7 +2838,7 @@ function setOnboardingHoldAccount(token, { adjust = false } = {}) {
   const uid = uidFromIdToken(token);
   if (!uid) return;
   const previousUid = onboardingHold.getAccountUid();
-  const persisted = readPersistedOnboardingHolds()[uid] || null;
+  const persisted = readPersistedOnboardingHold(uid);
   if (onboardingHold.setAccount(uid, persisted) && previousUid && previousUid !== uid) {
     log.info('[onboarding] signed-in account changed; previous hold dropped');
   }

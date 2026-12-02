@@ -118,23 +118,21 @@ describe('onboarding hold decision', () => {
 
   test('a held account from the store starts held; nothing stored never holds', () => {
     const stored = createOnboardingHold({ now: () => 100 });
-    stored.setAccount('a', { held: true, until: 1_000 });
+    stored.setAccount('a', { until: 1_000 });
     expect(stored.isActive()).toBe(true);
 
     const fresh = createOnboardingHold({ now: () => 100 });
     fresh.setAccount('a', null);
     expect(fresh.isActive()).toBe(false);
-    fresh.setAccount('b', { held: false });
-    expect(fresh.isActive()).toBe(false);
 
     const expired = createOnboardingHold({ now: () => 2_000 });
-    expired.setAccount('a', { held: true, until: 1_000 });
+    expired.setAccount('a', { until: 1_000 });
     expect(expired.isActive()).toBe(false);
   });
 
   test('a stored hold is still released by a false snapshot', () => {
     const hold = createOnboardingHold({ now: () => 100 });
-    hold.setAccount('a', { held: true, until: null });
+    hold.setAccount('a', { until: null });
     expect(hold.applySnapshot({ hold: false, uid: 'a', requestedAt: 50 })).toBe(false);
   });
 
@@ -155,7 +153,7 @@ describe('onboarding hold decision', () => {
     hold.setAccount('a');
     hold.applySnapshot({ hold: true, uid: 'a', requestedAt: 90 });
     hold.release();
-    expect(hold.setAccount('a', { held: true })).toBe(false);
+    expect(hold.setAccount('a', { until: null })).toBe(false);
     expect(hold.isActive()).toBe(false);
   });
 
@@ -340,22 +338,22 @@ describe('onboarding hold in the state manager', () => {
     checkRecording.mockClear();
     resumeHandler();
     expect(state.isOnboardingHoldActive()).toBe(false);
-    expect(mocks.mockStore.store.onboardingHoldByUid).toBeUndefined();
+    expect(mocks.mockStore.store.onboardingHold).toBeUndefined();
     expect(checkRecording).toHaveBeenCalledWith('power-resume');
   });
 
-  test('a held account is remembered per uid; an account never held writes nothing', () => {
+  test('the held account is stored as one record; an account never held writes nothing', () => {
     sendIpc('updateOnboardingHold', { hold: false, uid: 'u1', requestedAt: Date.now() });
-    expect(mocks.mockStore.store.onboardingHoldByUid).toBeUndefined();
-    expect(mocks.mockStore.set.mock.calls.filter(([key]) => key === 'onboardingHoldByUid')).toHaveLength(0);
+    expect(mocks.mockStore.store.onboardingHold).toBeUndefined();
+    expect(mocks.mockStore.set.mock.calls.filter(([key]) => key === 'onboardingHold')).toHaveLength(0);
 
     const until = Date.now() + 3600 * 1000;
     sendIpc('updateOnboardingHold', { hold: true, until, uid: 'u1', requestedAt: Date.now() });
-    expect(mocks.mockStore.store.onboardingHoldByUid).toEqual({ u1: { held: true, until } });
+    expect(mocks.mockStore.store.onboardingHold).toEqual({ uid: 'u1', until });
 
     jest.advanceTimersByTime(10);
     sendIpc('updateOnboardingHold', { hold: false, uid: 'u1', requestedAt: Date.now() });
-    expect(mocks.mockStore.store.onboardingHoldByUid).toBeUndefined();
+    expect(mocks.mockStore.store.onboardingHold).toBeUndefined();
   });
 
   test('a token for another account clears the hold before recording is adjusted', () => {
@@ -388,10 +386,10 @@ describe('onboarding hold in the state manager', () => {
   test('logout forgets the stored hold', () => {
     sendIpc('login', idToken('u1'));
     sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
-    expect(mocks.mockStore.store.onboardingHoldByUid).toBeDefined();
+    expect(mocks.mockStore.store.onboardingHold).toBeDefined();
     sendIpc('logout');
     expect(state.isOnboardingHoldActive()).toBe(false);
-    expect(mocks.mockStore.store.onboardingHoldByUid).toBeUndefined();
+    expect(mocks.mockStore.store.onboardingHold).toBeUndefined();
   });
 
   test('the hold never touches pause: a pause set during it stays a pause', () => {
@@ -522,9 +520,11 @@ describe('onboarding hold across launches', () => {
   });
 
   test('another account signing in on the same machine is not held by it', async () => {
-    await launch({ onboardingHoldByUid: { u1: { held: true, until: null } } });
+    await launch({ onboardingHold: { uid: 'u1', until: null } });
     sendIpc('login', idToken('u2'));
     expect(state.isOnboardingHoldActive()).toBe(false);
+    // u2 is not held, so u1's record is left for u1.
+    expect(mocks.mockStore.store.onboardingHold).toEqual({ uid: 'u1', until: null });
   });
 
   test('an existing account (nothing stored) starts unheld and nothing is written', async () => {
@@ -532,22 +532,40 @@ describe('onboarding hold across launches', () => {
     sendIpc('login', idToken('existing'));
     sendIpc('updateOnboardingHold', { hold: false, uid: 'existing', requestedAt: Date.now() });
     expect(state.isOnboardingHoldActive()).toBe(false);
-    expect(mocks.mockStore.set.mock.calls.filter(([key]) => key === 'onboardingHoldByUid')).toHaveLength(0);
+    expect(mocks.mockStore.set.mock.calls.filter(([key]) => key === 'onboardingHold')).toHaveLength(0);
   });
 
   test('a stored hold whose window passed while the app was closed does not hold', async () => {
-    await launch({ onboardingHoldByUid: { u1: { held: true, until: Date.now() - 1 } } });
+    await launch({ onboardingHold: { uid: 'u1', until: Date.now() - 1 } });
     sendIpc('login', idToken('u1'));
     expect(state.isOnboardingHoldActive()).toBe(false);
-    expect(mocks.mockStore.store.onboardingHoldByUid).toBeUndefined();
+    expect(mocks.mockStore.store.onboardingHold).toBeUndefined();
   });
 
   test('a stored hold is still released by the first false snapshot', async () => {
-    await launch({ onboardingHoldByUid: { u1: { held: true, until: null } } });
+    await launch({ onboardingHold: { uid: 'u1', until: null } });
     sendIpc('login', idToken('u1'));
     sendIpc('updateOnboardingHold', { hold: false, uid: 'u1', requestedAt: Date.now() });
     expect(state.isOnboardingHoldActive()).toBe(false);
+    expect(mocks.mockStore.store.onboardingHold).toBeUndefined();
+  });
+
+  test('a start-recording release sticks for the session, also past a stored hold', async () => {
+    await launch({ onboardingHold: { uid: 'u1', until: null } });
+    sendIpc('login', idToken('u1'));
+    state.releaseOnboardingHold();
+    expect(mocks.mockStore.store.onboardingHold).toBeUndefined();
+    // A token refresh and a stale settings answer do not hold it again.
+    sendIpc('token-refreshed', idToken('u1'));
+    sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
+    expect(state.isOnboardingHoldActive()).toBe(false);
+  });
+
+  test('the per-account map from earlier builds is ignored and removed', async () => {
+    await launch({ onboardingHoldByUid: { u1: { held: true, until: null } } });
     expect(mocks.mockStore.store.onboardingHoldByUid).toBeUndefined();
+    sendIpc('login', idToken('u1'));
+    expect(state.isOnboardingHoldActive()).toBe(false);
   });
 });
 

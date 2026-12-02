@@ -65,9 +65,9 @@ function createOnboardingHold({ now = Date.now } = {}) {
 
   /**
    * The signed-in account, from the token main receives. A different uid than
-   * before drops everything kept for the previous one; `persisted` (the last
-   * known value for this uid, `{ held, until }`) then decides whether it starts
-   * held. Without a stored value it never does.
+   * before drops everything kept for the previous one; `persisted` (the stored
+   * hold for this uid, `{ until }`, or null) then decides whether it starts
+   * held. Without a stored hold it never does.
    * @returns {boolean} whether the account changed
    */
   function setAccount(uid, persisted = null) {
@@ -81,7 +81,7 @@ function createOnboardingHold({ now = Date.now } = {}) {
     if (!keepSessionState) reset();
     accountUid = nextUid;
     accountFromToken = true;
-    if (!keepSessionState && persisted && persisted.held === true) {
+    if (!keepSessionState && persisted) {
       hold(normalizeUntil(persisted.until));
     }
     return true;
