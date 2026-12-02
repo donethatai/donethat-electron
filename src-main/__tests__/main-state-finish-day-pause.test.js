@@ -199,6 +199,23 @@ describe('Finish day pause', () => {
     expect(state.isPaused()).toBe(false);
   });
 
+  test('a submit without the draft\'s period end does not pause', async () => {
+    await initAt('2026-11-11T12:00:00');
+    sendIpc('summarySubmitted', { timestamp: Date.now(), lastSummaryPeriodEnd: null });
+    expect(state.isPaused()).toBe(false);
+    sendIpc('summarySubmitted', { timestamp: Date.now() });
+    expect(state.isPaused()).toBe(false);
+  });
+
+  test('a submit that lands after sign-out leaves no pause for the next user', async () => {
+    await initAt('2026-11-11T12:00:00');
+    sendIpc('pauseUntilTomorrow', { source: 'finish-day' });
+    sendIpc('logout');
+    sendIpc('summarySubmitted', { timestamp: Date.now(), lastSummaryPeriodEnd: null });
+    expect(state.isPaused()).toBe(false);
+    expect(mocks.mockStore.store.pauseState).toBeUndefined();
+  });
+
   test('a review left open past the day end does not pause the new day on submit', async () => {
     await initAt('2026-11-11T18:00:00');
     const draftEnd = Date.now() - 60 * 1000;
