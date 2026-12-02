@@ -141,3 +141,14 @@ describe('send error messages', () => {
     expect(other).not.toMatch(/INTERNAL/);
   });
 });
+
+describe('a verified sign-in ends the wait', () => {
+  test('runSignInCompletion stops the email wait before the settings load', () => {
+    const source = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'src', 'auth.js'), 'utf8');
+    const body = source.slice(source.indexOf('async function runSignInCompletion'), source.indexOf('// Waiting for the user to confirm their email.'));
+    const stop = body.indexOf('if (user.emailVerified && emailVerification) {');
+    expect(stop).toBeGreaterThan(-1);
+    expect(body.indexOf('stopEmailVerification();', stop)).toBeGreaterThan(stop);
+    expect(body.indexOf('await loadUserSettingsCallback()')).toBeGreaterThan(stop);
+  });
+});

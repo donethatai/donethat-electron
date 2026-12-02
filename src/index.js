@@ -19,6 +19,7 @@ const {
   stopPushingSourcesState
 } = require('./onboarding-bridge.js');
 const { showBanner } = require('./notify.js');
+const { topbarHoldVisibility } = require('./topbar-hold.js');
 const {
   drainPendingPortalBridge,
   shouldSendGenericPortalToken
@@ -914,9 +915,12 @@ function attachPortalViewListeners(view) {
       const payload = event.args && event.args[0] || {};
       openSetupOverlay(payload.section);
     } else if (isOnboardingBridgeChannel(event.channel)) {
-      // Replies only ever go to the page that asked, and never once it is gone.
+      // Same check as the token paths: only the portal at its trusted origin.
+      if (!isTrustedPortalView(view)) return;
+      // Replies only ever go to the page that asked, and never once it is gone
+      // or has left the trusted origin.
       const replyToView = (channel, payload) => {
-        if (!isActivePortalView()) return;
+        if (!isActivePortalView() || !isTrustedPortalView(view)) return;
         try { view.send(channel, payload); } catch (e) {}
       };
       await handleOnboardingBridgeMessage(event.channel, event.args, replyToView);
@@ -2109,6 +2113,44 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   ipcRenderer.on('pauseStateChanged', (isPaused) => {
     setRecordingIcon(isPaused);
+  });
+
+  // A new account finishing setup in the web app: nothing records yet, so the
+  // recording control, Finish Day and Ask Don are hidden until the hold ends
+  // (main sends every change; see topbar-hold.js).
+  const recordingControl = recordingBtn?.closest('.recording-control') || null;
+  const finishDayBtn = document.getElementById('generateSummaryBtn');
+  const askDonBtn = document.getElementById('openChatBtn');
+  let onboardingHeld = false;
+  function setTopbarControlVisible(element, visible) {
+    if (element) element.style.display = visible ? '' : 'none';
+  }
+  function applyOnboardingHoldToTopbar() {
+    const visible = topbarHoldVisibility({ held: onboardingHeld, signedIn: !!auth.currentUser });
+    if (!visible.recordingControl) toggleRecordingMenu(false);
+    const wasHidden = recordingControl?.style.display === 'none';
+    setTopbarControlVisible(recordingControl, visible.recordingControl);
+    setTopbarControlVisible(finishDayBtn, visible.finishDay);
+    setTopbarControlVisible(askDonBtn, visible.askDon);
+    // Back from hidden: show the pause state as it is now.
+    if (wasHidden && visible.recordingControl) {
+      ipcRenderer.invoke('getInitialPauseState')
+        .then((isPaused) => setRecordingIcon(isPaused))
+        .catch(() => {});
+    }
+  }
+  ipcRenderer.on('onboarding:hold-state', (held) => {
+    onboardingHeld = held === true;
+    applyOnboardingHoldToTopbar();
+  });
+  ipcRenderer.invoke('onboarding:get-hold-state').then((held) => {
+    onboardingHeld = held === true;
+    applyOnboardingHoldToTopbar();
+  }).catch(() => {});
+  // Signing out or switching accounts ends any hold; main confirms, this does not wait.
+  onAuthStateChanged(auth, (user) => {
+    if (!user) onboardingHeld = false;
+    applyOnboardingHoldToTopbar();
   });
 
   document.addEventListener('manual-pause-policy-updated', () => {

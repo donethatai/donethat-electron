@@ -6,7 +6,7 @@ const { default: Store } = require('electron-store');
 const linuxAutostart = require('./linuxAutostart');
 const { recordSignal } = require('./telemetry');
 const { canRestoreFinishDayPause } = require('./finishDayPause');
-const { createOnboardingHold } = require('./onboardingHold');
+const { createOnboardingHold, uidFromIdToken } = require('./onboardingHold');
 
 // State variables
 let store = null;
@@ -27,9 +27,15 @@ let showWorkdayEndedNotification = true; // notifications.desktopWorkdayEnded fr
 let userHoliday = null; // Active holiday window, or null when none configured
 let userDayEndTime = null; // "HH:MM" day end from settings (org policy applied), or null when unset
 let lastSummaryTimestamp = null;
-// New accounts wait for setup before recording (see onboardingHold.js). Held
-// only in memory: until this run receives a settings snapshot it never holds.
+// New accounts wait for setup before recording (see onboardingHold.js). The
+// last known hold is kept per account (ONBOARDING_HOLD_STORE_KEY), so a held
+// account starts held on the next launch; an account with nothing stored, which
+// is every existing one, never starts held.
 const onboardingHold = createOnboardingHold();
+const ONBOARDING_HOLD_STORE_KEY = 'onboardingHoldByUid'; // { [uid]: { held: true, until } }
+const MAX_TIMER_DELAY_MS = 2147483647;
+let onboardingHoldExpiryTimer = null;
+let lastOnboardingHoldActive = false;
 
 // Mirrors resolveDayEndMinutes in the backend (functions/src/utils/logicalDay.ts),
 // so "pause for today" ends exactly when the server closes the day.
@@ -638,9 +644,12 @@ async function initState(options = {}) {
     resume();
 
     // A Finish day hold saved by the previous run: its review ended with the
-    // app (quit, crash, update restart) and was never submitted.
+    // app (quit, crash, update restart) and was never submitted. The user
+    // clicked Finish day, so a relaunch must not quietly start recording again:
+    // the pause stays until the day ends, and only the hold is dropped.
     if (finishDayPauseHold) {
-      _restoreFinishDayPause('startup');
+      recordSignal('finish_day_pause_restore', { restored: false, source: 'startup' });
+      _dropFinishDayPauseHold();
     }
     
     // Set up IPC handlers
@@ -685,6 +694,7 @@ async function initState(options = {}) {
       isSystemIdle,
       clearSystemIdleFlags,
       isOnboardingHoldActive,
+      wasOnboardingHeldThisSession,
       releaseOnboardingHold
     };
   } catch (error) {
@@ -1545,6 +1555,10 @@ function setupIPCHandlers() {
     const mainWindow = event.sender.getOwnerBrowserWindow();
     
     if (setIdToken(token)) {
+      // Before recording is adjusted below: another account's hold must not
+      // carry over, and a held account must not record before its settings load.
+      setOnboardingHoldAccount(token);
+
       // Check if we're outside of work hours and should pause
       // Respect manual override: do not auto-pause if user manually resumed
       const now = new Date();
@@ -1567,20 +1581,18 @@ function setupIPCHandlers() {
     }
   });
   
-  // The renderer forwards `settings.onboarding.holdRecording` from every
-  // settings snapshot, with the account it belongs to and when it was asked for.
+  // The renderer forwards `settings.onboarding.holdRecording` and
+  // `holdRecordingUntil` from every settings snapshot, with the account it
+  // belongs to and when it was asked for.
   ipcMain.on('updateOnboardingHold', (_event, payload) => {
-    const wasHeld = onboardingHold.isActive();
     const snapshot = payload && typeof payload === 'object' ? payload : {};
-    const held = onboardingHold.applySnapshot({
+    onboardingHold.applySnapshot({
       hold: snapshot.hold,
+      until: snapshot.until,
       uid: snapshot.uid,
       requestedAt: snapshot.requestedAt
     });
-    if (wasHeld !== held) {
-      log.info(`[onboarding] recording hold ${held ? 'on' : 'off'}`);
-      if (checkAndAdjustRecording) checkAndAdjustRecording('onboarding-hold');
-    }
+    syncOnboardingHold('onboarding-hold');
   });
 
   ipcMain.on('logout', (event) => {
@@ -1597,7 +1609,7 @@ function setupIPCHandlers() {
     const mainWindow = event.sender.getOwnerBrowserWindow();
 
     if (setIdToken(newToken)) {
-      // Token updated successfully
+      setOnboardingHoldAccount(newToken, { adjust: true });
     } else {
       log.warn('Token refresh failed - no valid token received');
       if (mainWindow) {
@@ -1717,7 +1729,7 @@ function setupIPCHandlers() {
 
   // From dashboard. Finish day sends { source: 'finish-day' }: that pause
   // lasts while the summary is drafted and reviewed. 'summarySubmitted' keeps
-  // it; 'finishDay:restorePause' or the next start undoes it; logout drops it.
+  // it; 'finishDay:restorePause' undoes it; the next start and logout drop it.
   ipcMain.on('pauseUntilTomorrow', (event, options) => {
     if (!isManualPauseAllowed()) {
       return;
@@ -2766,19 +2778,99 @@ function resetSessionState() {
 
   managedAppSettings = normalizeManagedAppSettings(null);
 
-  // The hold belongs to the account that reported it.
+  // The hold belongs to the account that reported it; signing out ends it.
+  forgetPersistedOnboardingHold(onboardingHold.getAccountUid());
   onboardingHold.reset();
+  syncOnboardingHold('logout', { adjust: false });
+}
+
+function readPersistedOnboardingHolds() {
+  const saved = safeStoreOperation(() => (store ? store.get(ONBOARDING_HOLD_STORE_KEY) : null), 'read onboarding hold');
+  return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+}
+
+function forgetPersistedOnboardingHold(uid) {
+  if (!uid || !store) return;
+  const saved = readPersistedOnboardingHolds();
+  if (!Object.prototype.hasOwnProperty.call(saved, uid)) return;
+  const { [uid]: _removed, ...rest } = saved;
+  safeStoreOperation(() => {
+    if (Object.keys(rest).length === 0) store.delete(ONBOARDING_HOLD_STORE_KEY);
+    else store.set(ONBOARDING_HOLD_STORE_KEY, rest);
+  }, 'forget onboarding hold');
+}
+
+// Keeps only held accounts on disk, and writes only when that changes: an
+// account that is never held never touches the store.
+function persistOnboardingHold() {
+  const uid = onboardingHold.getAccountUid();
+  if (!uid || !store) return;
+  if (!onboardingHold.isActive()) {
+    forgetPersistedOnboardingHold(uid);
+    return;
+  }
+  const until = onboardingHold.expiresAt();
+  const saved = readPersistedOnboardingHolds();
+  const current = saved[uid];
+  if (current && current.held === true && (current.until ?? null) === until) return;
+  safeStoreOperation(() => store.set(ONBOARDING_HOLD_STORE_KEY, { ...saved, [uid]: { held: true, until } }), 'save onboarding hold');
+}
+
+function scheduleOnboardingHoldExpiry() {
+  if (onboardingHoldExpiryTimer) {
+    clearTimeout(onboardingHoldExpiryTimer);
+    onboardingHoldExpiryTimer = null;
+  }
+  const until = onboardingHold.expiresAt();
+  if (until === null) return;
+  const delay = Math.min(Math.max(until - Date.now(), 0), MAX_TIMER_DELAY_MS);
+  onboardingHoldExpiryTimer = setTimeout(() => {
+    onboardingHoldExpiryTimer = null;
+    syncOnboardingHold('onboarding-hold-expired');
+  }, delay);
+}
+
+// Brings the stored value, the expiry timer and recording in line with the
+// hold. `adjust: false` when the caller adjusts recording itself right after.
+function syncOnboardingHold(source, { adjust = true } = {}) {
+  const active = onboardingHold.isActive();
+  persistOnboardingHold();
+  scheduleOnboardingHoldExpiry();
+  if (active === lastOnboardingHoldActive) return;
+  lastOnboardingHoldActive = active;
+  log.info(`[onboarding] recording hold ${active ? 'on' : 'off'} (${source})`);
+  if (adjust && checkAndAdjustRecording) checkAndAdjustRecording(source);
+}
+
+// The signed-in account, read from its token. A different account than the one
+// the hold belongs to drops it; a held account starts held from the stored value.
+function setOnboardingHoldAccount(token, { adjust = false } = {}) {
+  const uid = uidFromIdToken(token);
+  if (!uid) return;
+  const previousUid = onboardingHold.getAccountUid();
+  const persisted = readPersistedOnboardingHolds()[uid] || null;
+  if (onboardingHold.setAccount(uid, persisted) && previousUid && previousUid !== uid) {
+    log.info('[onboarding] signed-in account changed; previous hold dropped');
+  }
+  syncOnboardingHold('onboarding-hold-account', { adjust });
 }
 
 function isOnboardingHoldActive() {
   return onboardingHold.isActive();
 }
 
-// "Start recording" from the web app's setup flow. Leaves pause state alone.
+// The account was held this session, so setup is finishing or finished here.
+function wasOnboardingHeldThisSession() {
+  return onboardingHold.wasHeldThisSession();
+}
+
+// "Start recording" from the web app's setup flow: sticks for this account
+// until sign-out or an account change. Leaves pause state alone. The caller
+// adjusts recording.
 function releaseOnboardingHold() {
-  const wasHeld = onboardingHold.isActive();
-  onboardingHold.release();
+  const wasHeld = onboardingHold.release();
   if (wasHeld) log.info('[onboarding] recording hold released locally');
+  syncOnboardingHold('onboarding-start', { adjust: false });
   return wasHeld;
 }
 
@@ -2810,6 +2902,8 @@ function setupPowerMonitorHandlers() {
   
   powerMonitor.on('resume', () => {
     isSystemSuspended = false;
+    // Timers stall while asleep: a hold whose window ended meanwhile lets go now.
+    syncOnboardingHold('power-resume', { adjust: false });
     // Rebase timers after system resume
     resume();
     if (checkAndAdjustRecording) {
@@ -2819,6 +2913,7 @@ function setupPowerMonitorHandlers() {
   
   powerMonitor.on('unlock-screen', () => {
     isScreenLocked = false;
+    syncOnboardingHold('power-unlock', { adjust: false });
     // Rebase timers after unlock as some Windows devices may not emit 'resume'
     // and existing setTimeouts would otherwise extend pauses by sleep duration
     resume();
@@ -3164,6 +3259,7 @@ module.exports = {
   clearSystemIdleFlags,
   isManualPauseAllowed,
   isOnboardingHoldActive,
+  wasOnboardingHeldThisSession,
   releaseOnboardingHold,
   getClientTelemetryEnabled,
   getGeminiApiKey,

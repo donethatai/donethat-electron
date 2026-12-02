@@ -9,7 +9,11 @@ require('./mocks');
 
 const fs = require('fs');
 const path = require('path');
-const { createOnboardingHold } = require('../onboardingHold');
+const { createOnboardingHold, uidFromIdToken } = require('../onboardingHold');
+
+function idToken(uid) {
+  return `h.${Buffer.from(JSON.stringify({ user_id: uid, sub: uid })).toString('base64url')}.s`;
+}
 
 const ROOT = path.join(__dirname, '..', '..');
 
@@ -66,13 +70,99 @@ describe('onboarding hold decision', () => {
     expect(hold.applySnapshot({ hold: true, uid: 'a' })).toBe(false);
   });
 
-  test('a snapshot requested after the release that still says true holds again', () => {
+  test('a local release sticks: no later snapshot for the account holds again', () => {
     let clock = 100;
     const hold = createOnboardingHold({ now: () => clock });
     hold.applySnapshot({ hold: true, uid: 'a', requestedAt: 90 });
-    hold.release();
+    expect(hold.release()).toBe(true);
     clock = 200;
-    expect(hold.applySnapshot({ hold: true, uid: 'a', requestedAt: 150 })).toBe(true);
+    expect(hold.applySnapshot({ hold: true, uid: 'a', requestedAt: 150 })).toBe(false);
+    expect(hold.applySnapshot({ hold: true, until: 10_000, uid: 'a', requestedAt: 190 })).toBe(false);
+    expect(hold.isActive()).toBe(false);
+  });
+
+  test('a local release ends with the session: after reset the account can be held again', () => {
+    const hold = createOnboardingHold({ now: () => 100 });
+    hold.applySnapshot({ hold: true, uid: 'a', requestedAt: 90 });
+    hold.release();
+    hold.reset();
+    expect(hold.applySnapshot({ hold: true, uid: 'a', requestedAt: 95 })).toBe(true);
+  });
+
+  test('holdRecordingUntil lets go on this clock, and later snapshots do not hold again', () => {
+    let clock = 1_000;
+    const hold = createOnboardingHold({ now: () => clock });
+    expect(hold.applySnapshot({ hold: true, until: 5_000, uid: 'a', requestedAt: 900 })).toBe(true);
+    expect(hold.expiresAt()).toBe(5_000);
+    clock = 4_999;
+    expect(hold.isActive()).toBe(true);
+    clock = 5_000;
+    expect(hold.isActive()).toBe(false);
+    expect(hold.expiresAt()).toBeNull();
+    expect(hold.applySnapshot({ hold: true, until: 9_000, uid: 'a', requestedAt: 6_000 })).toBe(false);
+  });
+
+  test('a snapshot whose window already passed never holds', () => {
+    const hold = createOnboardingHold({ now: () => 10_000 });
+    expect(hold.applySnapshot({ hold: true, until: 9_999, uid: 'a', requestedAt: 1 })).toBe(false);
+    expect(hold.wasHeldThisSession()).toBe(true);
+  });
+
+  test.each([['null', null], ['a string', '5000'], ['zero', 0], ['NaN', NaN]])(
+    'an unusable holdRecordingUntil (%s) is ignored', (_label, until) => {
+      const hold = createOnboardingHold({ now: () => 10_000 });
+      expect(hold.applySnapshot({ hold: true, until, uid: 'a', requestedAt: 1 })).toBe(true);
+      expect(hold.expiresAt()).toBeNull();
+    });
+
+  test('a held account from the store starts held; nothing stored never holds', () => {
+    const stored = createOnboardingHold({ now: () => 100 });
+    stored.setAccount('a', { held: true, until: 1_000 });
+    expect(stored.isActive()).toBe(true);
+
+    const fresh = createOnboardingHold({ now: () => 100 });
+    fresh.setAccount('a', null);
+    expect(fresh.isActive()).toBe(false);
+    fresh.setAccount('b', { held: false });
+    expect(fresh.isActive()).toBe(false);
+
+    const expired = createOnboardingHold({ now: () => 2_000 });
+    expired.setAccount('a', { held: true, until: 1_000 });
+    expect(expired.isActive()).toBe(false);
+  });
+
+  test('a stored hold is still released by a false snapshot', () => {
+    const hold = createOnboardingHold({ now: () => 100 });
+    hold.setAccount('a', { held: true, until: null });
+    expect(hold.applySnapshot({ hold: false, uid: 'a', requestedAt: 50 })).toBe(false);
+  });
+
+  test('a new signed-in account drops the previous one\'s hold', () => {
+    const hold = createOnboardingHold({ now: () => 100 });
+    hold.setAccount('a');
+    hold.applySnapshot({ hold: true, uid: 'a', requestedAt: 90 });
+    expect(hold.setAccount('b', null)).toBe(true);
+    expect(hold.isActive()).toBe(false);
+    expect(hold.wasHeldThisSession()).toBe(false);
+    // A late answer for the previous account does not hold the new one.
+    expect(hold.applySnapshot({ hold: true, uid: 'a', requestedAt: 95 })).toBe(false);
+    expect(hold.getAccountUid()).toBe('b');
+  });
+
+  test('the same account signing in again keeps its release', () => {
+    const hold = createOnboardingHold({ now: () => 100 });
+    hold.setAccount('a');
+    hold.applySnapshot({ hold: true, uid: 'a', requestedAt: 90 });
+    hold.release();
+    expect(hold.setAccount('a', { held: true })).toBe(false);
+    expect(hold.isActive()).toBe(false);
+  });
+
+  test('the uid is read from an ID token, and anything else gives none', () => {
+    expect(uidFromIdToken(idToken('u1'))).toBe('u1');
+    expect(uidFromIdToken('token')).toBeNull();
+    expect(uidFromIdToken('a.b.c')).toBeNull();
+    expect(uidFromIdToken(null)).toBeNull();
   });
 
   test('a stale true arriving after a newer false does not hold again', () => {
@@ -206,6 +296,95 @@ describe('onboarding hold in the state manager', () => {
     expect(state.isOnboardingHoldActive()).toBe(false);
   });
 
+  test('start recording sticks: a later snapshot that still says true does not hold again', () => {
+    sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
+    jest.advanceTimersByTime(500);
+    expect(state.releaseOnboardingHold()).toBe(true);
+
+    jest.advanceTimersByTime(60 * 1000);
+    sendIpc('updateOnboardingHold', { hold: true, until: Date.now() + 3600 * 1000, uid: 'u1', requestedAt: Date.now() });
+    expect(state.isOnboardingHoldActive()).toBe(false);
+    expect(state.wasOnboardingHeldThisSession()).toBe(true);
+  });
+
+  test('holdRecordingUntil releases on its own timer and re-checks recording', () => {
+    const until = Date.now() + 10 * 60 * 1000;
+    sendIpc('updateOnboardingHold', { hold: true, until, uid: 'u1', requestedAt: Date.now() });
+    expect(state.isOnboardingHoldActive()).toBe(true);
+    checkRecording.mockClear();
+
+    jest.advanceTimersByTime(10 * 60 * 1000);
+    expect(state.isOnboardingHoldActive()).toBe(false);
+    expect(checkRecording.mock.calls.map(([source]) => source)).toContain('onboarding-hold-expired');
+
+    jest.advanceTimersByTime(1000);
+    sendIpc('updateOnboardingHold', { hold: true, until, uid: 'u1', requestedAt: Date.now() });
+    expect(state.isOnboardingHoldActive()).toBe(false);
+  });
+
+  test('waking from sleep past holdRecordingUntil releases the hold', () => {
+    const until = Date.now() + 60 * 1000;
+    sendIpc('updateOnboardingHold', { hold: true, until, uid: 'u1', requestedAt: Date.now() });
+    // Asleep: the clock moves, the timer does not fire.
+    jest.setSystemTime(new Date(until + 1000));
+    const resumeHandler = mocks.mockPowerMonitor.on.mock.calls.find(([event]) => event === 'resume')[1];
+    checkRecording.mockClear();
+    resumeHandler();
+    expect(state.isOnboardingHoldActive()).toBe(false);
+    expect(mocks.mockStore.store.onboardingHoldByUid).toBeUndefined();
+    expect(checkRecording).toHaveBeenCalledWith('power-resume');
+  });
+
+  test('a held account is remembered per uid; an account never held writes nothing', () => {
+    sendIpc('updateOnboardingHold', { hold: false, uid: 'u1', requestedAt: Date.now() });
+    expect(mocks.mockStore.store.onboardingHoldByUid).toBeUndefined();
+    expect(mocks.mockStore.set.mock.calls.filter(([key]) => key === 'onboardingHoldByUid')).toHaveLength(0);
+
+    const until = Date.now() + 3600 * 1000;
+    sendIpc('updateOnboardingHold', { hold: true, until, uid: 'u1', requestedAt: Date.now() });
+    expect(mocks.mockStore.store.onboardingHoldByUid).toEqual({ u1: { held: true, until } });
+
+    jest.advanceTimersByTime(10);
+    sendIpc('updateOnboardingHold', { hold: false, uid: 'u1', requestedAt: Date.now() });
+    expect(mocks.mockStore.store.onboardingHoldByUid).toBeUndefined();
+  });
+
+  test('a token for another account clears the hold before recording is adjusted', () => {
+    sendIpc('login', idToken('u1'));
+    sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
+    expect(state.isOnboardingHoldActive()).toBe(true);
+
+    checkRecording.mockClear();
+    checkRecording.mockImplementation(() => {
+      expect(state.isOnboardingHoldActive()).toBe(false);
+    });
+    sendIpc('login', idToken('u2'));
+    expect(state.isOnboardingHoldActive()).toBe(false);
+    expect(checkRecording).toHaveBeenCalledWith('login');
+
+    // The previous account's answer, still in flight, does not hold u2.
+    sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
+    expect(state.isOnboardingHoldActive()).toBe(false);
+  });
+
+  test('a refreshed token for another account clears the hold and re-checks recording', () => {
+    sendIpc('login', idToken('u1'));
+    sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
+    checkRecording.mockClear();
+    sendIpc('token-refreshed', idToken('u2'));
+    expect(state.isOnboardingHoldActive()).toBe(false);
+    expect(checkRecording).toHaveBeenCalledWith('onboarding-hold-account');
+  });
+
+  test('logout forgets the stored hold', () => {
+    sendIpc('login', idToken('u1'));
+    sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
+    expect(mocks.mockStore.store.onboardingHoldByUid).toBeDefined();
+    sendIpc('logout');
+    expect(state.isOnboardingHoldActive()).toBe(false);
+    expect(mocks.mockStore.store.onboardingHoldByUid).toBeUndefined();
+  });
+
   test('the hold never touches pause: a pause set during it stays a pause', () => {
     sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
     state.pauseRecording(60 * 60 * 1000, null);
@@ -224,6 +403,95 @@ describe('onboarding hold in the state manager', () => {
     expect(state.releaseOnboardingHold()).toBe(false);
     expect(state.isOnboardingHoldActive()).toBe(false);
     expect(state.isPaused()).toBe(false);
+  });
+});
+
+describe('onboarding hold across launches', () => {
+  let mocks;
+  let mainStateModule;
+  let state;
+  let checkRecording;
+
+  function sendIpc(channel, payload) {
+    const handler = mocks.mockIpcMain.on.mock.calls.find((call) => call[0] === channel);
+    handler[1]({ sender: { getOwnerBrowserWindow: () => null } }, payload);
+  }
+
+  async function launch(storeData = {}) {
+    try { mainStateModule && mainStateModule.stopStateValidation(); } catch (_) {}
+    jest.clearAllTimers();
+    jest.resetModules();
+    mocks = require('./mocks');
+    Object.assign(mocks.mockStore.store, storeData, {
+      userWorkdays: [0, 1, 2, 3, 4, 5, 6],
+      userWorkhours: { start: '00:00', end: '23:59' }
+    });
+    mainStateModule = require('../main-state');
+    checkRecording = jest.fn();
+    state = await mainStateModule.initState({
+      checkRecording,
+      navigateToView: jest.fn(),
+      mainWindow: { webContents: { send: jest.fn() }, show: jest.fn(), focus: jest.fn(), isDestroyed: () => false },
+      overlayWindow: null
+    });
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-11-11T12:00:00'));
+  });
+
+  afterEach(() => {
+    try { mainStateModule.stopStateValidation(); } catch (_) {}
+    try { state.cleanupOnQuit(); } catch (_) {}
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  test('an account held when the app closed starts held, before recording is adjusted at sign-in', async () => {
+    await launch();
+    sendIpc('login', idToken('u1'));
+    sendIpc('updateOnboardingHold', { hold: true, until: Date.now() + 3600 * 1000, uid: 'u1', requestedAt: Date.now() });
+    const saved = JSON.parse(JSON.stringify(mocks.mockStore.store));
+
+    await launch(saved);
+    checkRecording.mockImplementation((source) => {
+      if (source === 'login') expect(state.isOnboardingHoldActive()).toBe(true);
+    });
+    expect(state.isOnboardingHoldActive()).toBe(false);
+    sendIpc('login', idToken('u1'));
+    expect(state.isOnboardingHoldActive()).toBe(true);
+    expect(checkRecording).toHaveBeenCalledWith('login');
+    expect(state.wasOnboardingHeldThisSession()).toBe(true);
+  });
+
+  test('another account signing in on the same machine is not held by it', async () => {
+    await launch({ onboardingHoldByUid: { u1: { held: true, until: null } } });
+    sendIpc('login', idToken('u2'));
+    expect(state.isOnboardingHoldActive()).toBe(false);
+  });
+
+  test('an existing account (nothing stored) starts unheld and nothing is written', async () => {
+    await launch();
+    sendIpc('login', idToken('existing'));
+    sendIpc('updateOnboardingHold', { hold: false, uid: 'existing', requestedAt: Date.now() });
+    expect(state.isOnboardingHoldActive()).toBe(false);
+    expect(mocks.mockStore.set.mock.calls.filter(([key]) => key === 'onboardingHoldByUid')).toHaveLength(0);
+  });
+
+  test('a stored hold whose window passed while the app was closed does not hold', async () => {
+    await launch({ onboardingHoldByUid: { u1: { held: true, until: Date.now() - 1 } } });
+    sendIpc('login', idToken('u1'));
+    expect(state.isOnboardingHoldActive()).toBe(false);
+    expect(mocks.mockStore.store.onboardingHoldByUid).toBeUndefined();
+  });
+
+  test('a stored hold is still released by the first false snapshot', async () => {
+    await launch({ onboardingHoldByUid: { u1: { held: true, until: null } } });
+    sendIpc('login', idToken('u1'));
+    sendIpc('updateOnboardingHold', { hold: false, uid: 'u1', requestedAt: Date.now() });
+    expect(state.isOnboardingHoldActive()).toBe(false);
+    expect(mocks.mockStore.store.onboardingHoldByUid).toBeUndefined();
   });
 });
 

@@ -6,7 +6,14 @@
 
 const fs = require('fs');
 const path = require('path');
-const { buildSourcesState, decideSourcesSet, SOURCE_NAMES } = require('../../src/onboarding-sources');
+const {
+  buildSourcesState,
+  decideSourcesSet,
+  isSourcesSetNoop,
+  createSourcesSetLimiter,
+  SOURCES_SET_MIN_INTERVAL_MS,
+  SOURCE_NAMES
+} = require('../../src/onboarding-sources');
 
 const ROOT = path.join(__dirname, '..', '..');
 
@@ -70,20 +77,30 @@ describe('buildSourcesState', () => {
 
   test('macOS: granted, not yet asked and refused are told apart', () => {
     expect(state({ permissions: { screen: true, windows: true } }).sources.screen.permission).toBe('granted');
-    const fresh = state({ osStatus: { screen: 'not-determined', microphone: 'not-determined' } }).sources;
-    expect(fresh.screen.permission).toBe('not-determined');
-    expect(fresh.windows.permission).toBe('not-determined');
-    expect(fresh.audio.permission).toBe('not-determined');
-    expect(fresh.systemAudio.permission).toBe('not-determined');
 
-    const refused = state({ osStatus: { screen: 'denied', microphone: 'denied' } }).sources;
+    // macOS reads Screen Recording as "denied" for an app it never asked.
+    const neverAsked = state({ osStatus: { screen: 'denied', microphone: 'not-determined' } }).sources;
+    expect(neverAsked.screen.permission).toBe('not-determined');
+    expect(neverAsked.windows.permission).toBe('not-determined');
+    expect(neverAsked.audio.permission).toBe('not-determined');
+    expect(neverAsked.systemAudio.permission).toBe('not-determined');
+
+    const refused = state({ osStatus: { screen: 'denied', screenAsked: true, microphone: 'denied' } }).sources;
     expect(refused.screen.permission).toBe('denied');
     expect(refused.audio.permission).toBe('denied');
     expect(refused.systemAudio.permission).toBe('denied');
 
     expect(state({ osStatus: { screen: 'restricted' } }).sources.screen.permission).toBe('restricted');
+    expect(state({ osStatus: { screen: 'restricted' } }).sources.systemAudio.permission).toBe('restricted');
+    // Granted by TCC but not yet confirmed by the app's probe: still to check.
+    expect(state({ osStatus: { screen: 'granted', screenAsked: true } }).sources.screen.permission).toBe('not-determined');
   });
 
+  test('macOS: an unreadable screen status is not-determined', () => {
+    for (const screen of [null, 'unknown', undefined]) {
+      expect(state({ osStatus: { screen } }).sources.screen.permission).toBe('not-determined');
+    }
+  });
   test('macOS location reports the Location Services grant', () => {
     expect(state({ permissions: { location: true } }).sources.location.permission).toBe('granted');
     expect(state({ locationReason: 'denied' }).sources.location.permission).toBe('denied');
@@ -91,13 +108,24 @@ describe('buildSourcesState', () => {
     expect(state({ locationReason: null }).sources.location.permission).toBe('not-determined');
   });
 
-  test('Windows: screen, apps and meeting audio need nothing', () => {
-    const sources = state({ platform: 'win32', osStatus: { microphone: 'granted' } }).sources;
-    expect(sources.screen.permission).toBe('not-needed');
+  test('Windows: apps, meeting audio and networks need nothing', () => {
+    const sources = state({ platform: 'win32', permissions: { screen: true } }).sources;
     expect(sources.windows.permission).toBe('not-needed');
     expect(sources.systemAudio.permission).toBe('not-needed');
     expect(sources.location.permission).toBe('not-needed');
-    expect(sources.audio.permission).toBe('granted');
+  });
+
+  test('Windows: screen reports the app\'s own screen check', () => {
+    expect(state({ platform: 'win32', permissions: { screen: true } }).sources.screen.permission).toBe('granted');
+    expect(state({ platform: 'win32', permissions: { screen: false } }).sources.screen.permission).toBe('denied');
+    expect(state({ platform: 'win32', permissionsReady: false }).sources.screen.permission).toBe('not-determined');
+  });
+
+  test('Windows and Linux: the microphone follows the app\'s own check, never an OS status', () => {
+    for (const platform of ['win32', 'linux']) {
+      expect(state({ platform, permissions: { audio: true }, osStatus: { microphone: 'denied' } }).sources.audio.permission).toBe('granted');
+      expect(state({ platform, permissions: { audio: false }, osStatus: { microphone: 'granted' } }).sources.audio.permission).toBe('not-determined');
+    }
   });
 
   test('Linux: screen follows the screenshot probe, apps unavailable on Wayland', () => {
@@ -175,6 +203,63 @@ describe('decideSourcesSet', () => {
   });
 });
 
+describe('sources-set that changes nothing, and the per-source limit', () => {
+  const macState = (overrides) => state(overrides);
+
+  test('a set to the state the source already has is ignored', () => {
+    const current = macState({ inputData: { ...DEFAULT_INPUT, audio: false }, permissions: { screen: true } });
+    expect(isSourcesSetNoop({ source: 'audio', enabled: false }, current)).toBe(true);
+    expect(isSourcesSetNoop({ source: 'screen', enabled: true }, current)).toBe(true);
+  });
+
+  test('a real change is not ignored', () => {
+    const current = macState({ permissions: { screen: true } });
+    expect(isSourcesSetNoop({ source: 'audio', enabled: true }, current)).toBe(false);
+    expect(isSourcesSetNoop({ source: 'screen', enabled: false }, current)).toBe(false);
+  });
+
+  test('on but not allowed still runs: that is how the permission is fixed', () => {
+    const current = macState({ permissions: { screen: false }, osStatus: { screen: 'denied', screenAsked: true } });
+    expect(isSourcesSetNoop({ source: 'screen', enabled: true }, current)).toBe(false);
+  });
+
+  test('not-needed counts as allowed', () => {
+    const current = state({ platform: 'win32', inputData: { ...DEFAULT_INPUT, windows: true } });
+    expect(isSourcesSetNoop({ source: 'windows', enabled: true }, current)).toBe(true);
+  });
+
+  test('at most one effective call per source every 2 seconds, never two at once', () => {
+    let clock = 0;
+    const limiter = createSourcesSetLimiter({ now: () => clock });
+    expect(SOURCES_SET_MIN_INTERVAL_MS).toBe(2000);
+    expect(limiter.tryBegin('screen')).toBe(true);
+    // Still waiting on the OS prompt.
+    clock = 5000;
+    expect(limiter.tryBegin('screen')).toBe(false);
+    limiter.end('screen');
+    expect(limiter.tryBegin('screen')).toBe(true);
+    limiter.end('screen');
+    clock = 6999;
+    expect(limiter.tryBegin('screen')).toBe(false);
+    // Other sources are not affected.
+    expect(limiter.tryBegin('audio')).toBe(true);
+    clock = 7000;
+    expect(limiter.tryBegin('screen')).toBe(true);
+  });
+
+  test('the bridge checks for a no-op and the limit before running the toggle', () => {
+    const bridge = fs.readFileSync(path.join(ROOT, 'src', 'onboarding-bridge.js'), 'utf8');
+    const body = bridge.slice(bridge.indexOf('async function handleSourcesSet'), bridge.indexOf('async function handleLinuxScreenshotTest'));
+    const noop = body.indexOf('isSourcesSetNoop(');
+    const limit = body.indexOf('sourcesSetLimiter.tryBegin(');
+    const run = body.indexOf('setCaptureSource(');
+    expect(noop).toBeGreaterThan(-1);
+    expect(limit).toBeGreaterThan(noop);
+    expect(run).toBeGreaterThan(limit);
+    expect(body).toContain('sourcesSetLimiter.end(decision.source)');
+  });
+});
+
 describe('onboarding bridge wiring', () => {
   const portal = fs.readFileSync(path.join(ROOT, 'src', 'portal-preload.js'), 'utf8');
   const allow = portal.slice(portal.indexOf('ALLOWED_SEND_TO_HOST_CHANNELS'), portal.indexOf('];'));
@@ -195,11 +280,41 @@ describe('onboarding bridge wiring', () => {
     }
   });
 
+  test('the four channels are routed only from the trusted portal view', () => {
+    const index = fs.readFileSync(path.join(ROOT, 'src', 'index.js'), 'utf8');
+    expect(index).toMatch(/else if \(isOnboardingBridgeChannel\(event\.channel\)\) \{\s*(\/\/[^\n]*\n\s*)*if \(!isTrustedPortalView\(view\)\) return;/);
+    expect(index).toContain('if (!isActivePortalView() || !isTrustedPortalView(view)) return;');
+  });
+
+  test('the screenshot test never passes error text through to the page', () => {
+    const bridge = fs.readFileSync(path.join(ROOT, 'src', 'onboarding-bridge.js'), 'utf8');
+    const body = bridge.slice(bridge.indexOf('async function handleLinuxScreenshotTest'), bridge.indexOf('async function handleStartRecording'));
+    expect(body).not.toMatch(/\.message/);
+    expect(body).toContain("SCREENSHOT_TEST_ERRORS.has(result?.error) ? result.error : 'failed'");
+  });
+
+  test('start recording only acts for an account held this session', () => {
+    const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+    const handler = main.slice(main.indexOf("ipcMain.handle('onboarding:start-recording'"), main.indexOf("ipcMain.handle('onboarding:os-permission-status'"));
+    const guard = handler.indexOf('if (!setupFinishing) return { ok: true, captureStarted: false };');
+    expect(guard).toBeGreaterThan(-1);
+    expect(handler.indexOf('releaseOnboardingHold()')).toBeGreaterThan(guard);
+    expect(handler.indexOf('captureNow()')).toBeGreaterThan(guard);
+    expect(handler).toContain('wasOnboardingHeldThisSession');
+  });
+
+  test('main reads no OS microphone status off macOS', () => {
+    const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+    const handler = main.slice(main.indexOf("ipcMain.handle('onboarding:os-permission-status'"), main.indexOf("ipcMain.handle('onboarding:get-hold-state'"));
+    expect(handler).toContain("if (process.platform !== 'darwin') return status;");
+    expect(handler.indexOf("getMediaAccessStatus('microphone')")).toBeGreaterThan(handler.indexOf("if (process.platform !== 'darwin') return status;"));
+  });
+
   test('the host renderer can reach the main handlers it needs', () => {
     const preload = fs.readFileSync(path.join(ROOT, 'src-main', 'preload.js'), 'utf8');
     const start = preload.indexOf('const validInvokeChannels');
     const invoke = preload.slice(start, preload.indexOf(']', start));
-    for (const channel of ['onboarding:start-recording', 'onboarding:os-permission-status', 'linux-screenshot:test-saved']) {
+    for (const channel of ['onboarding:start-recording', 'onboarding:os-permission-status', 'onboarding:get-hold-state', 'linux-screenshot:test-saved']) {
       expect(invoke).toContain(`'${channel}'`);
     }
   });

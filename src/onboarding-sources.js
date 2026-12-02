@@ -18,20 +18,30 @@ function normalizePlatform(platform) {
   return PLATFORMS.includes(platform) ? platform : 'linux';
 }
 
-// macOS/Windows media access status (systemPreferences.getMediaAccessStatus).
+// macOS media access status (systemPreferences.getMediaAccessStatus).
 function fromOsStatus(status) {
   return OS_PERMISSION_STATES.has(status) ? status : null;
 }
 
+// macOS Screen Recording: CGPreflightScreenCaptureAccess reads "denied" for an
+// app that was never asked too, so "denied" only counts once this machine has
+// raised the ask (`screenAsked`, recorded by main).
+function macScreenStatus(ctx) {
+  const os = fromOsStatus(ctx.osStatus.screen);
+  if (os === 'denied' && ctx.osStatus.screenAsked !== true) return 'not-determined';
+  return os;
+}
+
 function screenPermission(ctx) {
-  if (ctx.platform === 'win32') return 'not-needed';
   if (ctx.permissions.screen) return 'granted';
   if (ctx.platform === 'darwin') {
-    const os = fromOsStatus(ctx.osStatus.screen);
+    const os = macScreenStatus(ctx);
     // TCC says granted but our probe has not confirmed it yet: still to check.
     if (os && os !== 'granted') return os;
     return 'not-determined';
   }
+  // Windows and Linux: the app's own screen check (on Windows, a failed one is
+  // fixed under Settings > Privacy > Screenshot access).
   return ctx.permissionsReady ? 'denied' : 'not-determined';
 }
 
@@ -45,9 +55,13 @@ function windowsPermission(ctx) {
   return ctx.permissionsReady ? 'denied' : 'not-determined';
 }
 
+// Only macOS has a microphone status to read without asking. Windows and Linux
+// go by the app's own check (getUserMedia in captureAudio.js).
 function microphonePermission(ctx) {
-  const os = fromOsStatus(ctx.osStatus.microphone);
-  if (os) return os;
+  if (ctx.platform === 'darwin') {
+    const os = fromOsStatus(ctx.osStatus.microphone);
+    if (os) return os;
+  }
   return ctx.permissions.audio ? 'granted' : 'not-determined';
 }
 
@@ -55,7 +69,7 @@ function systemAudioPermission(ctx) {
   if (ctx.platform !== 'darwin') return 'not-needed';
   if (ctx.permissions.systemAudio) return 'granted';
   // On macOS meeting audio rides on the screen recording grant.
-  const screen = fromOsStatus(ctx.osStatus.screen);
+  const screen = macScreenStatus(ctx);
   if (screen === 'denied' || screen === 'restricted') return screen;
   return 'not-determined';
 }
@@ -100,7 +114,7 @@ function isSourceEnabled(source, ctx) {
  * @param {object} input.permissions      booleans from app-state.js
  * @param {boolean} input.permissionsReady startup permission checks are done
  * @param {string|null} input.locationReason last location reason from main
- * @param {object} [input.osStatus]       passive OS reads { screen, microphone }
+ * @param {object} [input.osStatus]       passive macOS reads { screen, screenAsked, microphone }
  */
 function buildSourcesState(input = {}) {
   const platform = normalizePlatform(input.platform);
@@ -162,9 +176,51 @@ function decideSourcesSet(payload, ctx = {}) {
   return { ok: true, source, enabled };
 }
 
+/**
+ * Whether an accepted set would change nothing: the source is already in the
+ * asked state and, when on, allowed. Running the toggle anyway would raise the
+ * OS prompt or open System Settings again and write the settings for nothing.
+ * A source that is on but not allowed still runs, as that is how it is fixed.
+ * @param {{source: string, enabled: boolean}} decision  an accepted decideSourcesSet result
+ * @param {ReturnType<typeof buildSourcesState>} state  the current sources state
+ */
+function isSourcesSetNoop(decision, state) {
+  const info = state && state.sources ? state.sources[decision.source] : null;
+  if (!info || info.enabled !== decision.enabled) return false;
+  if (!decision.enabled) return true;
+  return info.permission === 'granted' || info.permission === 'not-needed';
+}
+
+const SOURCES_SET_MIN_INTERVAL_MS = 2000;
+
+/**
+ * At most one effective set per source every SOURCES_SET_MIN_INTERVAL_MS, and
+ * never two at once for the same source (one may wait on an OS prompt).
+ */
+function createSourcesSetLimiter({ now = Date.now, minIntervalMs = SOURCES_SET_MIN_INTERVAL_MS } = {}) {
+  const lastStartedAt = new Map();
+  const inFlight = new Set();
+  return {
+    tryBegin(source) {
+      if (inFlight.has(source)) return false;
+      const last = lastStartedAt.get(source);
+      if (last !== undefined && now() - last < minIntervalMs) return false;
+      lastStartedAt.set(source, now());
+      inFlight.add(source);
+      return true;
+    },
+    end(source) {
+      inFlight.delete(source);
+    }
+  };
+}
+
 module.exports = {
   SOURCE_NAMES,
+  SOURCES_SET_MIN_INTERVAL_MS,
   isSourceName,
   buildSourcesState,
-  decideSourcesSet
+  decideSourcesSet,
+  isSourcesSetNoop,
+  createSourcesSetLimiter
 };

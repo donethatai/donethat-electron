@@ -8,6 +8,7 @@
  *   desktop:sources-request          -> desktop:sources-state
  *   desktop:sources-set {source, enabled} -> desktop:sources-state
  *   desktop:linux-screenshot-test    -> desktop:linux-screenshot-result {ok, error?}
+ *     error: command-not-found | timeout | no-screenshot | not-linux | failed
  *   desktop:start-recording          -> desktop:recording-started {ok, reason?}
  */
 
@@ -24,7 +25,12 @@ const {
   getLocationReason,
   isPermissionsReady
 } = require('./app-state.js');
-const { buildSourcesState, decideSourcesSet } = require('./onboarding-sources.js');
+const {
+  buildSourcesState,
+  decideSourcesSet,
+  isSourcesSetNoop,
+  createSourcesSetLimiter
+} = require('./onboarding-sources.js');
 
 const ONBOARDING_BRIDGE_CHANNELS = new Set([
   'desktop:sources-request',
@@ -33,7 +39,9 @@ const ONBOARDING_BRIDGE_CHANNELS = new Set([
   'desktop:start-recording'
 ]);
 const SOURCES_STATE_PUSH_DELAY_MS = 250;
-const MAX_ERROR_LENGTH = 300;
+// What the page may learn about a failed screenshot test (main logs the detail).
+const SCREENSHOT_TEST_ERRORS = new Set(['command-not-found', 'timeout', 'no-screenshot', 'not-linux', 'failed']);
+const sourcesSetLimiter = createSourcesSetLimiter();
 
 // Once the page has asked for the sources, permission and toggle changes made
 // anywhere (System Settings, the Setup panel) are pushed to it as they land.
@@ -117,27 +125,40 @@ async function handleSourcesSet(payload, send) {
     return;
   }
 
-  const applied = await setCaptureSource(decision.source, decision.enabled);
+  // Nothing to change: answer with the state, without prompting or saving.
+  const current = await currentSourcesState();
+  if (isSourcesSetNoop(decision, current)) {
+    send('desktop:sources-state', current);
+    return;
+  }
+  if (!sourcesSetLimiter.tryBegin(decision.source)) {
+    send('desktop:sources-state', { ...current, error: 'too-soon' });
+    return;
+  }
+  let applied = false;
+  try {
+    applied = await setCaptureSource(decision.source, decision.enabled);
+  } finally {
+    sourcesSetLimiter.end(decision.source);
+  }
   await sendSourcesState(send, applied ? null : 'not-applied');
 }
 
 async function handleLinuxScreenshotTest(send) {
   if (window.electronAPI.platform !== 'linux') {
-    send('desktop:linux-screenshot-result', { ok: false, error: 'Only available on Linux' });
+    send('desktop:linux-screenshot-result', { ok: false, error: 'not-linux' });
     return;
   }
   let result = null;
   try {
     result = await ipcRenderer.invoke('linux-screenshot:test-saved');
-  } catch (error) {
-    result = { success: false, message: error?.message || 'Test failed' };
-  }
+  } catch (_) {}
   if (result && result.success === true) {
     send('desktop:linux-screenshot-result', { ok: true });
     return;
   }
-  const message = typeof result?.message === 'string' && result.message ? result.message : 'Test failed';
-  send('desktop:linux-screenshot-result', { ok: false, error: message.slice(0, MAX_ERROR_LENGTH) });
+  const error = SCREENSHOT_TEST_ERRORS.has(result?.error) ? result.error : 'failed';
+  send('desktop:linux-screenshot-result', { ok: false, error });
 }
 
 async function handleStartRecording(send) {

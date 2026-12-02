@@ -2,9 +2,10 @@
 // draft's period ends at the last capture when it was generated, so captures
 // taken during the review would fall outside it and start a second summary for
 // the same day. When the review ends without a submit (cancel, close, nothing
-// to summarize, an error, the app or the dashboard restarting), the pause is
-// undone, but only if it is still the one Finish day set. Signing out drops it
-// without undoing it.
+// to summarize, an error, the dashboard reloading), the pause is undone, but
+// only if it is still the one Finish day set. Signing out and the next app
+// start (quit, crash, update) drop it without undoing it: the pause then lasts
+// until the day ends.
 
 const PAUSE_REASON_PAUSE_TODAY = 'pause-today';
 

@@ -142,6 +142,7 @@ const validInvokeChannels = [
   'getInitialPauseState',
   'onboarding:start-recording',
   'onboarding:os-permission-status',
+  'onboarding:get-hold-state',
   'update:check-status',
   'auto-update:get-disabled',
   'auto-update:toggle-disabled',
@@ -203,6 +204,7 @@ const validReceiveChannels = [
   'systemAudioPermission-recheck',
   'windowsPermission',
   'pauseStateChanged',
+  'onboarding:hold-state',
   'flag-permission-issues',
 
   // On-device model

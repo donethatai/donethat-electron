@@ -953,13 +953,16 @@ async function updateSettingsUI(settings, { requestedAt = null, requestedForUid 
   applyLocationFeatureVisibility();
 
   // New accounts hold recording until setup is finished. Only an explicit true
-  // holds; main orders snapshots by `requestedAt` so one still in flight when
-  // the web app said "start recording" cannot hold it again.
+  // holds; main orders snapshots by `requestedAt`, keeps a "start recording"
+  // release for the rest of the session and lets go by itself once
+  // `holdRecordingUntil` passes on this machine's clock.
   // An answer for an account that has since signed out says nothing about the
   // one signed in now.
   if (!requestedForUid || requestedForUid === getAuth().currentUser?.uid) {
+    const holdUntil = settings?.onboarding?.holdRecordingUntil;
     ipcRenderer.send('updateOnboardingHold', {
       hold: settings?.onboarding?.holdRecording === true,
+      until: Number.isFinite(holdUntil) ? holdUntil : null,
       uid: requestedForUid,
       requestedAt
     });

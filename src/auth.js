@@ -442,6 +442,13 @@ async function runSignInCompletion(user, source) {
     cancelGoogleSignIn();
 
     if (emailVerification && emailVerification.uid !== user.uid) stopEmailVerification();
+    // Confirmed while the wait was showing (e.g. a Google sign-in as the same
+    // account): end the wait, or the settings load below would skip the
+    // dashboard and leave this user on "Confirm your email".
+    if (user.emailVerified && emailVerification) {
+      logAuthStep('verify-email-ended-by-sign-in', { source });
+      stopEmailVerification();
+    }
 
     // Unconfirmed email: stay signed in to Firebase but not to the app. Main
     // gets no token (no recording, no web app) until the email is confirmed.

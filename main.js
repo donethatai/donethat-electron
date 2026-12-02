@@ -75,8 +75,10 @@ const {
   checkScreenCapturePermission: moduleCheckPermission,
   initScreenCapturePermissionHandling,
   getMacScreenAccessStatus,
+  wasMacScreenPermissionAsked,
   stopLinuxScreenshotCommandForQuit
 } = require('./src-main/captureScreenshots')
+const { shouldSampleScreenPermissionOnHeartbeat } = require('./src-main/screenPermissionHeartbeat')
 const { initWindowsPermissionHandling, checkPermissions: checkWindowsPermission } = require('./src-main/captureWindows')
 const { checkMicrophonePermission } = require('./src-main/captureAudio')
 
@@ -505,6 +507,11 @@ function isWaylandLinuxSession() {
   return !!(process.env.WAYLAND_DISPLAY || (process.env.XDG_SESSION_TYPE && process.env.XDG_SESSION_TYPE.toLowerCase() === 'wayland'));
 }
 
+// A new account still in the web app's setup flow (onboardingHold.js).
+function isOnboardingHeld() {
+  return stateManager?.isOnboardingHoldActive?.() === true;
+}
+
 function registerGlobalShortcut() {
   try {
     if (isWaylandLinuxSession()) {
@@ -521,6 +528,10 @@ function registerGlobalShortcut() {
           return;
         }
         if (!stateManager?.hasValidAccess()) {
+          return;
+        }
+        // Don waits until setup is finished (the top bar hides Ask Don meanwhile).
+        if (isOnboardingHeld()) {
           return;
         }
         
@@ -2710,7 +2721,7 @@ ipcMain.on('overlay:toggle', () => {
     // Check if overlay is currently visible
     if (overlayWindow.isVisible()) {
       hideOverlayWithoutFocusingMain();
-    } else {
+    } else if (!isOnboardingHeld()) {
       // Show the overlay (ensure current Space on macOS)
       showOverlayOnCurrentSpace();
     }
@@ -2719,6 +2730,7 @@ ipcMain.on('overlay:toggle', () => {
 
 ipcMain.on('overlay:show', () => {
   try {
+    if (isOnboardingHeld()) return;
     if (!overlayWindow || overlayWindow.isDestroyed()) {
       createOverlayWindow();
     }
@@ -2915,7 +2927,10 @@ function buildAppMenuTemplate() {
   const isPaused = stateManager?.isPaused() ?? false;
   const hasPermission = stateManager?.hasScreenCapturePermission() ?? false;
   const hasValidAccess = stateManager?.hasValidAccess() ?? false;
-  const manualPauseAllowed = stateManager?.isManualPauseAllowed ? stateManager.isManualPauseAllowed() : true;
+  // While setup holds recording nothing records, so pausing means nothing and
+  // Don waits too (the top bar hides the same controls).
+  const onboardingHeld = isOnboardingHeld();
+  const manualPauseAllowed = (stateManager?.isManualPauseAllowed ? stateManager.isManualPauseAllowed() : true) && !onboardingHeld;
   
   const template = [];
   
@@ -3009,7 +3024,9 @@ function buildAppMenuTemplate() {
       {
         label: 'Open Don',
         accelerator: getHotkeyAccelerator(),
+        enabled: !onboardingHeld,
         click: () => {
+          if (isOnboardingHeld()) return;
           try {
             showOverlayOnCurrentSpace();
           } catch (e) {}
@@ -3073,7 +3090,9 @@ function buildContextMenu({ trayHint = false } = {}) {
   const isPaused = stateManager?.isPaused() ?? false;
   const hasPermission = stateManager?.hasScreenCapturePermission() ?? false;
   const hasValidAccess = stateManager?.hasValidAccess() ?? false;
-  const manualPauseAllowed = stateManager?.isManualPauseAllowed ? stateManager.isManualPauseAllowed() : true;
+  // Held for setup: no pause/resume and no Don, as in the top bar.
+  const onboardingHeld = isOnboardingHeld();
+  const manualPauseAllowed = (stateManager?.isManualPauseAllowed ? stateManager.isManualPauseAllowed() : true) && !onboardingHeld;
 
   // Start with basic template
   const template = []
@@ -3097,7 +3116,7 @@ function buildContextMenu({ trayHint = false } = {}) {
   },
     {
       label: 'Ask Don',
-      enabled: isLoggedIn && hasValidAccess,
+      enabled: isLoggedIn && hasValidAccess && !onboardingHeld,
       click: () => {
         // Only show overlay if authenticated and has valid access
         if (!stateManager?.isAuthenticated()) {
@@ -3106,6 +3125,7 @@ function buildContextMenu({ trayHint = false } = {}) {
         if (!stateManager?.hasValidAccess()) {
           return;
         }
+        if (isOnboardingHeld()) return;
         try { showOverlayOnCurrentSpace() } catch (e) { }
       }
     },
@@ -3186,6 +3206,22 @@ function buildContextMenu({ trayHint = false } = {}) {
 
 // Central function to evaluate and adjust recording state based on all factors
 let hasShownInactiveBanner = false;
+let lastSentOnboardingHoldState = false;
+
+// Every hold change ends in checkAndAdjustRecording, so the top bar learns of it here.
+function notifyOnboardingHoldState(held) {
+  if (held === lastSentOnboardingHoldState) return;
+  lastSentOnboardingHoldState = held;
+  try {
+    if (mainWindow && !mainWindow.isDestroyed?.()) mainWindow.webContents.send('onboarding:hold-state', held);
+  } catch (_) {}
+  // Don waits for setup too: close it if it was open when the hold began.
+  try {
+    if (held && overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible()) {
+      hideOverlayWithoutFocusingMain();
+    }
+  } catch (_) {}
+}
 
 function checkAndAdjustRecording(source = 'unknown') {
     // Self-heal stale screen-permission state from macOS TCC before we read it.
@@ -3204,6 +3240,7 @@ function checkAndAdjustRecording(source = 'unknown') {
     const isSystemIdle = stateManager?.isSystemIdle() ?? false;
     // Only an explicit `holdRecording: true` from this account's settings holds.
     const isOnboardingHold = stateManager?.isOnboardingHoldActive?.() === true;
+    notifyOnboardingHoldState(isOnboardingHold);
     const shouldBeRecording = isAuthenticated && hasPermission && hasValidAccess && !isPaused && !isSystemIdle && !isOnboardingHold;
     const now = Date.now()
     const sincePrevMs = lastRecordingAdjustAt > 0 ? (now - lastRecordingAdjustAt) : -1
@@ -3273,8 +3310,16 @@ function getRecordingBlocker() {
   return null;
 }
 
+// Only setup that is finishing on this machine may force a capture: the hold is
+// active now, or was this session (the server's false can land first, since the
+// web app records the finish before it sends start-recording). Any other
+// account is answered ok without touching recording.
 ipcMain.handle('onboarding:start-recording', () => {
   if (!stateManager) return { ok: false, reason: 'not-ready' };
+  const wasHeld = stateManager.isOnboardingHoldActive?.() === true;
+  const setupFinishing = wasHeld || stateManager.wasOnboardingHeldThisSession?.() === true;
+  if (!setupFinishing) return { ok: true, captureStarted: false };
+
   stateManager.releaseOnboardingHold();
   checkAndAdjustRecording('onboarding-start');
 
@@ -3287,21 +3332,24 @@ ipcMain.handle('onboarding:start-recording', () => {
 });
 
 // Passive OS permission reads for the setup flow's recording sources. Neither
-// call raises a prompt; both only refine "not granted" into not-determined,
-// denied or restricted.
+// call raises a prompt. macOS only: screen reads "denied" for an app that was
+// never asked, so `screenAsked` says whether this machine ever showed the ask.
+// Windows microphone state comes from the app's own check (getUserMedia), not
+// from here.
 ipcMain.handle('onboarding:os-permission-status', () => {
-  const status = { screen: null, microphone: null };
-  if (process.platform === 'darwin') {
-    status.screen = getMacScreenAccessStatus();
-  }
-  if (process.platform === 'darwin' || process.platform === 'win32') {
-    try {
-      const { systemPreferences } = require('electron');
-      status.microphone = systemPreferences.getMediaAccessStatus('microphone');
-    } catch (_) {}
-  }
+  const status = { screen: null, screenAsked: false, microphone: null };
+  if (process.platform !== 'darwin') return status;
+  status.screen = getMacScreenAccessStatus();
+  status.screenAsked = wasMacScreenPermissionAsked();
+  try {
+    const { systemPreferences } = require('electron');
+    status.microphone = systemPreferences.getMediaAccessStatus('microphone');
+  } catch (_) {}
   return status;
 });
+
+// The top bar shows "Finish setup to start recording" while held.
+ipcMain.handle('onboarding:get-hold-state', () => stateManager?.isOnboardingHoldActive?.() === true);
 
 // Add IPC handler for resume action
 ipcMain.on('resumeRecording', (event) => {
@@ -4008,7 +4056,6 @@ function stopRecording() {
 //     or (b) several consecutive non-macOS denied probes.
 let consecutiveDeniedScreenProbes = 0;
 const SCREEN_DENY_CONFIRMATION_THRESHOLD = 3;
-const HEARTBEAT_PERMISSION_SAMPLE_RATE = 0.1;
 let heartbeatPermissionSampleInFlight = false;
 
 function broadcastScreenPermissionChange(hasPermission, source) {
@@ -4053,17 +4100,18 @@ function reconcileScreenPermissionFromTCC(source = 'reconcile') {
 // When cached permission is still denied after TCC reconcile, occasionally run a
 // full desktopCapturer probe on the state-validation heartbeat (~1 in 10 ticks).
 // Skips when macOS TCC definitively says denied/restricted (probe cannot help).
+// On macOS it waits while the onboarding hold is active: the setup flow raises
+// the Screen Recording prompt itself (see screenPermissionHeartbeat.js).
 function maybeScheduleHeartbeatPermissionSample(source) {
-  if (source !== 'state-validation') return;
-  if (stateManager?.hasScreenCapturePermission()) return;
-  if (heartbeatPermissionSampleInFlight) return;
-
-  if (process.platform === 'darwin') {
-    const tccStatus = getMacScreenAccessStatus();
-    if (tccStatus === 'denied' || tccStatus === 'restricted') return;
-  }
-
-  if (Math.random() >= HEARTBEAT_PERMISSION_SAMPLE_RATE) return;
+  const shouldSample = shouldSampleScreenPermissionOnHeartbeat({
+    source,
+    platform: process.platform,
+    hasPermission: !!stateManager?.hasScreenCapturePermission(),
+    inFlight: heartbeatPermissionSampleInFlight,
+    readTccStatus: getMacScreenAccessStatus,
+    isOnboardingHoldActive: () => stateManager?.isOnboardingHoldActive?.() === true
+  });
+  if (!shouldSample) return;
 
   heartbeatPermissionSampleInFlight = true;
   try { recordSignal('screen_permission_heartbeat_sample', { scheduled: '1' }); } catch (_) {}
