@@ -79,7 +79,8 @@ const validSendChannels = [
 
   // Dashboard / summary
   'summarySubmitted',
-  'pauseUntilTomorrow'
+  'pauseUntilTomorrow',
+  'finishDay:restorePause'
 ];
 
 // Whitelisted channels for invoking main process handlers (async/promise)

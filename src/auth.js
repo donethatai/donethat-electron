@@ -1277,8 +1277,9 @@ signInForm.addEventListener("submit", (e) => {
       // Reset application state
       updateAuthState(false, null);
   
-      // Reset the UI state
-      resetSummaryState();
+      // Reset the UI state. A Finish day pause is not undone here: main drops
+      // it on 'logout', and undoing it first could restart recording.
+      resetSummaryState({ signedOut: true });
   
       // Notify main process
       ipcRenderer.send('logout');

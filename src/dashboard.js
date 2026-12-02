@@ -46,6 +46,10 @@ let navigateToView;
 let showSpinner;
 let hideSpinner;
 let currentPeriodEndTime = null;
+// The Finish Day run in progress, from the click until it ends, or null. A
+// second click cannot start another draft meanwhile, and a draft that arrives
+// after its run ended (e.g. Setup was opened while it was generated) is dropped.
+let finishDayRun = null;
 
 // Task-based state management
 let summaryTasks = [];       // {taskId, title, minutes, source, projectId, projectLabel}
@@ -89,8 +93,25 @@ function hideSummaryOverlay() {
   
   
 
-  // Reset to initial state
-  function resetSummaryState() {
+function setFinishDayRun(run) {
+  finishDayRun = run;
+  if (generateSummaryBtn) generateSummaryBtn.disabled = run !== null;
+}
+
+// Finish day pauses recording from the click until the summary is submitted,
+// so captures taken during the review are not left out of it. Every way out of
+// a Finish Day run without a submit ends here and asks main to put recording
+// back as it was; main only undoes the pause Finish day set, if it still stands.
+function endFinishDayWithoutSubmit() {
+  setFinishDayRun(null);
+  try { ipcRenderer.send('finishDay:restorePause'); } catch (_) {}
+}
+
+  // Reset to initial state. On sign-out the Finish day pause is left for main
+  // to drop with the session instead of being undone.
+  function resetSummaryState({ signedOut = false } = {}) {
+    if (signedOut) setFinishDayRun(null);
+    else endFinishDayWithoutSubmit();
     if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.add('hidden');
     const finishDayMessage = document.getElementById('finishDayMessage');
     if (finishDayMessage) finishDayMessage.classList.add('hidden');
@@ -118,6 +139,9 @@ function hideSummaryOverlay() {
     showSpinner = showBlockingSpinner;
     hideSpinner = hideBlockingSpinner;
     navigateToView = viewNavigator;
+    // A fresh dashboard has no review open. If it reloaded during one, main
+    // still holds that Finish day pause: undo it (a no-op without one).
+    try { ipcRenderer.send('finishDay:restorePause', { source: 'dashboard-init' }); } catch (_) {}
   }
 
 
@@ -126,12 +150,14 @@ function hideSummaryOverlay() {
 if (summaryCloseBtn) {
   summaryCloseBtn.addEventListener('click', () => {
     hideSummaryOverlay();
+    endFinishDayWithoutSubmit();
   });
 }
 
 if (summaryCancelBtn) {
   summaryCancelBtn.addEventListener('click', () => {
     hideSummaryOverlay();
+    endFinishDayWithoutSubmit();
   });
 }
 
@@ -237,6 +263,9 @@ if (summarySubmitBtn) {
         lastSummaryPeriodEnd: currentPeriodEndTime
       });
 
+      // Main keeps recording paused until the day ends.
+      setFinishDayRun(null);
+
       logAnalyticsEvent('summary_submitted', {
           status: 'success',
           task_count: summaryTasks.length,
@@ -269,30 +298,32 @@ if (summarySubmitBtn) {
   // Update the event listener for the generate summary button
   if (generateSummaryBtn) {
     generateSummaryBtn.addEventListener('click', async () => {
+      if (finishDayRun) return;
+      const run = {};
+      setFinishDayRun(run);
       if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.remove('hidden');
       const finishDayMessage = document.getElementById('finishDayMessage');
       if (finishDayMessage) finishDayMessage.classList.remove('hidden');
-      // Immediately pause until tomorrow when finishing the day, if not already paused
+      // Pause while the summary is drafted and reviewed. The draft covers
+      // captures up to now; recording on would leave the rest out of it. Main
+      // leaves a pause that is already there alone, keeps this one on submit
+      // or sign-out and undoes it otherwise (endFinishDayWithoutSubmit).
       try {
-        const rendererPaused = !!getIsPaused();
-        const sentPauseUntilTomorrow = !rendererPaused;
         emitTelemetrySignal('finish_day_click', {
-          rendererPaused,
-          sentPauseUntilTomorrow
+          rendererPaused: !!getIsPaused()
         });
-        if (sentPauseUntilTomorrow) {
-          ipcRenderer.send("pauseUntilTomorrow");
-        }
+        ipcRenderer.send("pauseUntilTomorrow", { source: 'finish-day' });
       } catch (e) {
         emitTelemetrySignal('finish_day_click', {
-          rendererPaused: 'error',
-          sentPauseUntilTomorrow: false
+          rendererPaused: 'error'
         });
         // No-op if IPC is unavailable
       }
 
       generateRawSummaryFunction()
         .then((result) => {
+          // The run ended while its draft was generated: leave it.
+          if (finishDayRun !== run) return;
           if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.add('hidden');
           const finishDayMessage = document.getElementById('finishDayMessage');
           if (finishDayMessage) finishDayMessage.classList.add('hidden');
@@ -323,10 +354,11 @@ if (summarySubmitBtn) {
           }
 
           if (summaryTasks.length === 0) {
-             showBanner('No activities found to summarize. If you are still working, resume DoneThat and try again later.', {
-               title: 'Empty Summary',
-               sticky: false
-             });
+            endFinishDayWithoutSubmit();
+            showBanner('No activities found to summarize yet. Try again later.', {
+              title: 'Empty Summary',
+              sticky: false
+            });
             logAnalyticsEvent('summary_generated', {
               status: 'empty',
               task_count: 0
@@ -368,10 +400,12 @@ if (summarySubmitBtn) {
           });
         })
         .catch((error) => {
+          if (finishDayRun !== run) return;
           if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.add('hidden');
           const finishDayMessage = document.getElementById('finishDayMessage');
           if (finishDayMessage) finishDayMessage.classList.add('hidden');
           console.error("Error generating summary:", error);
+          endFinishDayWithoutSubmit();
           
           // Show error notification instead of just logging
           showBanner(error.message || 'Failed to generate summary', {
