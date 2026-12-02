@@ -695,7 +695,8 @@ async function initState(options = {}) {
       clearSystemIdleFlags,
       isOnboardingHoldActive,
       wasOnboardingHeldThisSession,
-      releaseOnboardingHold
+      releaseOnboardingHold,
+      getRecordingBlocker
     };
   } catch (error) {
     log.error('Failed to initialize state:', error);
@@ -2859,6 +2860,19 @@ function isOnboardingHoldActive() {
   return onboardingHold.isActive();
 }
 
+// Why recording is off right now, or null when it should run. main.js decides
+// recording from this and the setup flow's "start recording" reply names the
+// reason from it, so the two cannot drift apart.
+function getRecordingBlocker() {
+  if (!idToken) return 'not-logged-in';
+  if (userStatus !== 'active') return 'account-inactive';
+  if (isPaused()) return 'paused';
+  if (!hasScreenCapturePermission) return 'screen-permission-missing';
+  if (isSystemIdle()) return 'system-idle';
+  if (isOnboardingHoldActive()) return 'onboarding-hold';
+  return null;
+}
+
 // The account was held this session, so setup is finishing or finished here.
 function wasOnboardingHeldThisSession() {
   return onboardingHold.wasHeldThisSession();
@@ -3261,6 +3275,7 @@ module.exports = {
   isOnboardingHoldActive,
   wasOnboardingHeldThisSession,
   releaseOnboardingHold,
+  getRecordingBlocker,
   getClientTelemetryEnabled,
   getGeminiApiKey,
   getLocalProcessingState,

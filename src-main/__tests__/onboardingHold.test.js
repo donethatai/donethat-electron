@@ -10,6 +10,7 @@ require('./mocks');
 const fs = require('fs');
 const path = require('path');
 const { createOnboardingHold, uidFromIdToken } = require('../onboardingHold');
+const { loadMainJs, loadPreload } = require('./main-js-sandbox');
 
 function idToken(uid) {
   return `h.${Buffer.from(JSON.stringify({ user_id: uid, sub: uid })).toString('base64url')}.s`;
@@ -404,6 +405,29 @@ describe('onboarding hold in the state manager', () => {
     expect(state.isOnboardingHoldActive()).toBe(false);
     expect(state.isPaused()).toBe(false);
   });
+
+  test('a held account does not record; without the hold nothing changes', () => {
+    state.updateScreenCapturePermission(true);
+    expect(state.getRecordingBlocker()).toBeNull();
+
+    sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
+    expect(state.getRecordingBlocker()).toBe('onboarding-hold');
+
+    state.releaseOnboardingHold();
+    expect(state.getRecordingBlocker()).toBeNull();
+  });
+
+  test('every other reason not to record is named before the hold', () => {
+    sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
+    state.updateScreenCapturePermission(false);
+    expect(state.getRecordingBlocker()).toBe('screen-permission-missing');
+    state.pauseRecording(60 * 60 * 1000, null);
+    expect(state.getRecordingBlocker()).toBe('paused');
+    state.updateUserStatus('inactive');
+    expect(state.getRecordingBlocker()).toBe('account-inactive');
+    sendIpc('logout');
+    expect(state.getRecordingBlocker()).toBe('not-logged-in');
+  });
 });
 
 describe('onboarding hold across launches', () => {
@@ -495,23 +519,74 @@ describe('onboarding hold across launches', () => {
   });
 });
 
-describe('onboarding hold wiring', () => {
-  const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+describe('main.js follows the hold', () => {
+  function adjustRecording({ blocker, capturing }) {
+    const calls = [];
+    const { sandbox } = loadMainJs({ functions: ['checkAndAdjustRecording'] }, {
+      stateManager: {
+        isAuthenticated: () => true,
+        hasValidAccess: () => true,
+        isOnboardingHoldActive: () => blocker === 'onboarding-hold',
+        getRecordingBlocker: () => blocker
+      },
+      isCapturing: () => capturing,
+      startRecording: () => calls.push('start'),
+      stopRecording: () => calls.push('stop'),
+      reconcileScreenPermissionFromTCC: () => {},
+      maybeScheduleHeartbeatPermissionSample: () => {},
+      notifyOnboardingHoldState: () => {},
+      recordSignal: () => {},
+      updateTrayIcon: () => {},
+      sendOverlayState: () => {},
+      refreshMenus: () => {},
+      lastRecordingAdjustAt: 0,
+      hasShownInactiveBanner: false,
+      mainWindow: null
+    });
+    sandbox.checkAndAdjustRecording('test');
+    return calls;
+  }
 
-  test('the recording decision excludes the hold, and only an explicit true holds', () => {
-    expect(main).toMatch(/const isOnboardingHold = stateManager\?\.isOnboardingHoldActive\?\.\(\) === true;/);
-    expect(main).toMatch(/const shouldBeRecording = [^\n]*&& !isOnboardingHold;/);
+  test('a held account stops recording and does not start it', () => {
+    expect(adjustRecording({ blocker: 'onboarding-hold', capturing: true })).toEqual(['stop']);
+    expect(adjustRecording({ blocker: 'onboarding-hold', capturing: false })).toEqual([]);
   });
 
-  test('the tray says what is needed while held', () => {
-    expect(main).toContain("label: 'Finish setup to start recording'");
+  test('without a hold recording starts and stops as before', () => {
+    expect(adjustRecording({ blocker: null, capturing: false })).toEqual(['start']);
+    expect(adjustRecording({ blocker: null, capturing: true })).toEqual([]);
+    expect(adjustRecording({ blocker: 'paused', capturing: true })).toEqual(['stop']);
   });
 
-  test('the renderer forwards only an explicit true through an allowlisted channel', () => {
+  function trayLabel({ held, paused = false }) {
+    const { sandbox } = loadMainJs({ functions: ['getTrayStatus'] }, {
+      stateManager: {
+        isAuthenticated: () => true,
+        isPaused: () => paused,
+        hasScreenCapturePermission: () => true,
+        hasWindowsPermission: () => true,
+        hasValidAccess: () => true,
+        isSystemIdle: () => false,
+        isOnboardingHoldActive: () => held
+      }
+    });
+    return sandbox.getTrayStatus(false).label;
+  }
+
+  test('the tray says what is needed while held, and nothing new otherwise', () => {
+    expect(trayLabel({ held: true })).toBe('Finish setup to start recording');
+    expect(trayLabel({ held: true, paused: true })).toBe('Paused');
+    expect(trayLabel({ held: false })).toBe('Not Recording');
+  });
+});
+
+describe('the renderer forwards the hold', () => {
+  test('only an explicit true is sent, through an allowlisted channel', () => {
+    // settings.js runs in the window (Firebase, DOM); its snapshot line is checked as text.
     const settings = fs.readFileSync(path.join(ROOT, 'src', 'settings.js'), 'utf8');
     expect(settings).toContain('hold: settings?.onboarding?.holdRecording === true');
-    const preload = fs.readFileSync(path.join(ROOT, 'src-main', 'preload.js'), 'utf8');
-    const start = preload.indexOf('const validSendChannels');
-    expect(preload.slice(start, preload.indexOf(']', start))).toContain("'updateOnboardingHold'");
+    const { exposed, ipcRenderer } = loadPreload('src-main/preload.js');
+    exposed.electronAPI.send('updateOnboardingHold', { hold: true });
+    expect(ipcRenderer.sent).toEqual([['updateOnboardingHold', { hold: true }]]);
   });
 });

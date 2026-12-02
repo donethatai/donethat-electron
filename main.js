@@ -3234,14 +3234,11 @@ function checkAndAdjustRecording(source = 'unknown') {
 
     // Determine if we should be recording based on current conditions
     const isAuthenticated = stateManager?.isAuthenticated();
-    const hasPermission = stateManager?.hasScreenCapturePermission();
     const hasValidAccess = stateManager?.hasValidAccess();
-    const isPaused = stateManager?.isPaused();
-    const isSystemIdle = stateManager?.isSystemIdle() ?? false;
     // Only an explicit `holdRecording: true` from this account's settings holds.
     const isOnboardingHold = stateManager?.isOnboardingHoldActive?.() === true;
     notifyOnboardingHoldState(isOnboardingHold);
-    const shouldBeRecording = isAuthenticated && hasPermission && hasValidAccess && !isPaused && !isSystemIdle && !isOnboardingHold;
+    const shouldBeRecording = stateManager?.getRecordingBlocker() === null;
     const now = Date.now()
     const sincePrevMs = lastRecordingAdjustAt > 0 ? (now - lastRecordingAdjustAt) : -1
     lastRecordingAdjustAt = now
@@ -3299,17 +3296,8 @@ function checkAndAdjustRecording(source = 'unknown') {
 // the host renderer). Releases the onboarding hold for this run, starts
 // recording if everything else allows it and captures once right away. Pause,
 // permissions and access are never changed here; when one of them blocks
-// recording the reply says which.
-function getRecordingBlocker() {
-  if (!stateManager?.isAuthenticated()) return 'not-logged-in';
-  if (!stateManager.hasValidAccess()) return 'account-inactive';
-  if (stateManager.isPaused()) return 'paused';
-  if (!stateManager.hasScreenCapturePermission()) return 'screen-permission-missing';
-  if (stateManager.isSystemIdle()) return 'system-idle';
-  if (stateManager.isOnboardingHoldActive?.() === true) return 'onboarding-hold';
-  return null;
-}
-
+// recording the reply says which (the same reason checkAndAdjustRecording
+// went by).
 // Only setup that is finishing on this machine may force a capture: the hold is
 // active now, or was this session (the server's false can land first, since the
 // web app records the finish before it sends start-recording). Any other
@@ -3323,7 +3311,7 @@ ipcMain.handle('onboarding:start-recording', () => {
   stateManager.releaseOnboardingHold();
   checkAndAdjustRecording('onboarding-start');
 
-  const blocker = getRecordingBlocker();
+  const blocker = stateManager.getRecordingBlocker();
   if (blocker) return { ok: false, reason: blocker };
   if (!isCapturing()) return { ok: false, reason: 'not-recording' };
 
