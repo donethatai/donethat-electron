@@ -141,11 +141,11 @@ describe('polling for the confirmation', () => {
 describe('send error messages', () => {
   test('too many requests gets a plain message', () => {
     expect(verificationSendErrorMessage({ code: 'auth/too-many-requests', message: 'TOO_MANY_ATTEMPTS_TRY_LATER' }))
-      .toBe('Too many emails sent. Wait a few minutes, then try again.');
+      .toBe('Too many emails. Try again later.');
   });
 
   test('network and other errors do not leak raw Firebase text', () => {
-    expect(verificationSendErrorMessage({ code: 'auth/network-request-failed' })).toMatch(/connection/);
+    expect(verificationSendErrorMessage({ code: 'auth/network-request-failed' })).toBe('Could not send. Try again.');
     const other = verificationSendErrorMessage({ code: 'auth/internal-error', message: 'INTERNAL' });
     expect(other).not.toMatch(/INTERNAL/);
   });

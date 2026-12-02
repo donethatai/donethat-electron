@@ -656,7 +656,7 @@ describe('main.js follows the hold', () => {
   }
 
   test('the tray says what is needed while held, and nothing new otherwise', () => {
-    expect(trayLabel({ held: true })).toBe('Finish setup to start recording');
+    expect(trayLabel({ held: true })).toBe('Finish setup to record');
     expect(trayLabel({ held: true, paused: true })).toBe('Paused');
     expect(trayLabel({ held: false })).toBe('Not Recording');
   });

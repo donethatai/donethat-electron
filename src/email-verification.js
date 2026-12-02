@@ -82,12 +82,12 @@ function shouldKeepPolling({ active, onView, pollStartedAt, now }) {
 function verificationSendErrorMessage(error) {
   const code = error && error.code ? String(error.code) : '';
   if (code === TOO_MANY_REQUESTS) {
-    return 'Too many emails sent. Wait a few minutes, then try again.';
+    return 'Too many emails. Try again later.';
   }
   if (code.includes('network')) {
-    return 'Could not send the email. Check your connection and try again.';
+    return 'Could not send. Try again.';
   }
-  return 'Could not send the email. Try again in a minute.';
+  return 'Could not send. Try again in a minute.';
 }
 
 module.exports = {
