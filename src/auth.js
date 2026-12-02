@@ -523,27 +523,30 @@ async function runSignInCompletion(user, source) {
 // Waiting for the user to confirm their email. Main stays signed out meanwhile:
 // no 'login' or 'token-refreshed' is sent until the email is confirmed.
 let emailVerification = null; // { uid, email, pollTimer, pollStartedAt, cooldownTimer, checking }
-const autoSentVerificationUids = new Set();
-const lastVerificationSentAt = new Map(); // uid -> ms
-// Last send per account, kept across launches so the automatic send happens at
-// most once a day (see shouldAutoSendVerification).
+// The one record of when each account was last sent the email (JSON
+// { uid: ms }): the Resend cooldown and the once-a-day automatic send both read
+// it. Loaded from local storage on first use and written back on every send, so
+// it holds across launches; without local storage it still holds for the session.
 const VERIFICATION_SENT_AT_STORAGE_KEY = 'emailVerificationSentAt';
+let verificationSentAtRecord;
 
-function readStoredVerificationSentAt(uid) {
-  try {
-    return storedVerificationSentAt(window.localStorage.getItem(VERIFICATION_SENT_AT_STORAGE_KEY), uid);
-  } catch (_) {
-    return null;
+function lastVerificationSentAt(uid) {
+  if (verificationSentAtRecord === undefined) {
+    try {
+      verificationSentAtRecord = window.localStorage.getItem(VERIFICATION_SENT_AT_STORAGE_KEY);
+    } catch (_) {
+      verificationSentAtRecord = null;
+    }
   }
+  return storedVerificationSentAt(verificationSentAtRecord, uid);
 }
 
-function storeVerificationSentAt(uid, now) {
+function recordVerificationSent(uid, now) {
+  lastVerificationSentAt(uid);
+  verificationSentAtRecord = withVerificationSentAt(verificationSentAtRecord, uid, now);
   try {
-    const raw = window.localStorage.getItem(VERIFICATION_SENT_AT_STORAGE_KEY);
-    window.localStorage.setItem(VERIFICATION_SENT_AT_STORAGE_KEY, withVerificationSentAt(raw, uid, now));
-  } catch (_) {
-    // Local storage unavailable: the once-per-session limit still applies.
-  }
+    window.localStorage.setItem(VERIFICATION_SENT_AT_STORAGE_KEY, verificationSentAtRecord);
+  } catch (_) {}
 }
 
 function isAwaitingEmailVerification() {
@@ -566,7 +569,7 @@ function updateVerifyEmailResendButton() {
   if (!state || !verifyEmailResendBtn) return;
   if (state.cooldownTimer) clearTimeout(state.cooldownTimer);
   state.cooldownTimer = null;
-  const remaining = resendCooldownRemainingMs(lastVerificationSentAt.get(state.uid), Date.now());
+  const remaining = resendCooldownRemainingMs(lastVerificationSentAt(state.uid), Date.now());
   verifyEmailResendBtn.disabled = remaining > 0 || state.sending === true;
   verifyEmailResendBtn.textContent = resendButtonLabel(remaining);
   if (remaining > 0) {
@@ -662,15 +665,13 @@ async function autoSendVerificationIfDue(state) {
   const due = shouldAutoSendVerification({
     uid: state.uid,
     emailVerified: current.emailVerified,
-    sentThisSession: autoSentVerificationUids.has(state.uid),
-    lastSentAt: readStoredVerificationSentAt(state.uid),
+    lastSentAt: lastVerificationSentAt(state.uid),
     now: Date.now()
   });
   if (!due) {
     logAuthStep('verify-email-auto-send-skipped');
     return;
   }
-  autoSentVerificationUids.add(state.uid);
   sendVerificationEmail('auto');
 }
 
@@ -678,7 +679,7 @@ async function sendVerificationEmail(trigger) {
   const state = emailVerification;
   const user = auth.currentUser;
   if (!state || state.sending || !user || user.uid !== state.uid) return;
-  if (resendCooldownRemainingMs(lastVerificationSentAt.get(state.uid), Date.now()) > 0) {
+  if (resendCooldownRemainingMs(lastVerificationSentAt(state.uid), Date.now()) > 0) {
     updateVerifyEmailResendButton();
     return;
   }
@@ -692,9 +693,7 @@ async function sendVerificationEmail(trigger) {
   }
   state.sending = false;
   if (startsResendCooldown(sendError)) {
-    const sentAt = Date.now();
-    lastVerificationSentAt.set(state.uid, sentAt);
-    storeVerificationSentAt(state.uid, sentAt);
+    recordVerificationSent(state.uid, Date.now());
   }
   if (emailVerification !== state) return;
 

@@ -30,12 +30,12 @@ function startsResendCooldown(error) {
   return error.code === TOO_MANY_REQUESTS;
 }
 
-// The email goes out by itself at most once per account per app session, and
-// not when one went out (by itself or with Resend) in the last 24 hours, so
-// launching the app or signing in again does not send another. Never for an
-// address that is already confirmed. Resend has only its own cooldown.
-function shouldAutoSendVerification({ uid, emailVerified, sentThisSession, lastSentAt, now }) {
-  if (!uid || emailVerified === true || sentThisSession === true) return false;
+// The email goes out by itself only when none went out (by itself or with
+// Resend) in the last 24 hours, so launching the app or signing in again does
+// not send another. Never for an address that is already confirmed. Resend has
+// only its own cooldown.
+function shouldAutoSendVerification({ uid, emailVerified, lastSentAt, now }) {
+  if (!uid || emailVerified === true) return false;
   if (!Number.isFinite(lastSentAt)) return true;
   // A send time in the future means the clock moved back: do not wait on it.
   if (lastSentAt > now) return true;

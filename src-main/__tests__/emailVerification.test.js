@@ -48,14 +48,18 @@ describe('resend cooldown', () => {
 
 describe('automatic send', () => {
   const now = 10 * AUTO_SEND_INTERVAL_MS;
-  const base = { uid: 'user-a', emailVerified: false, sentThisSession: false, lastSentAt: null, now };
+  const base = { uid: 'user-a', emailVerified: false, lastSentAt: null, now };
 
   test('sends when nothing went out yet', () => {
     expect(shouldAutoSendVerification(base)).toBe(true);
   });
 
-  test('at most once per account per app session', () => {
-    expect(shouldAutoSendVerification({ ...base, sentThisSession: true })).toBe(false);
+  test('one record of the last send drives both the Resend wait and the automatic send', () => {
+    const raw = withVerificationSentAt(null, 'user-a', now);
+    const lastSentAt = storedVerificationSentAt(raw, 'user-a');
+    // Signing in again in the same session, a few seconds later.
+    expect(shouldAutoSendVerification({ ...base, lastSentAt, now: now + 5000 })).toBe(false);
+    expect(resendCooldownRemainingMs(lastSentAt, now + 5000)).toBe(RESEND_COOLDOWN_MS - 5000);
   });
 
   test('at most once a day per account, across launches', () => {
