@@ -2857,7 +2857,7 @@ function getTrayStatus(isActuallyRecording) {
   if (isActuallyRecording && !isSystemIdle) return { recording: true, label: 'Recording' };
   // A new account before setup is finished. A pause the user set meanwhile still reads as Paused.
   if (isOnboardingHold && loggedIn && hasValidAccess && !isPaused) {
-    return { recording: false, label: 'Finish setup to start recording' };
+    return { recording: false, label: 'Finish setup to record' };
   }
   // Screen locked or system suspended (but still recording in background)
   if (isSystemIdle && loggedIn && hasValidAccess) return { recording: false, label: 'System Idle' };
@@ -3325,7 +3325,7 @@ ipcMain.handle('onboarding:os-permission-status', () => {
   return status;
 });
 
-// The top bar shows "Finish setup to start recording" while held.
+// The top bar shows "Finish setup to record" while held.
 ipcMain.handle('onboarding:get-hold-state', () => stateManager?.isOnboardingHoldActive?.() === true);
 
 // Add IPC handler for resume action

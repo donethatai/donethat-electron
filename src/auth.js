@@ -738,7 +738,7 @@ async function checkEmailVerified(trigger) {
         await performFullLogout();
         return;
       }
-      if (fromButton) setVerifyEmailMessage('error', 'Could not check right now. Check your connection and try again.');
+      if (fromButton) setVerifyEmailMessage('error', 'Could not check. Try again.');
       return;
     }
     if (emailVerification !== state) return;
@@ -750,7 +750,7 @@ async function checkEmailVerified(trigger) {
     }
     if (!current.emailVerified) {
       if (fromButton) {
-        setVerifyEmailMessage('error', 'Your email is not confirmed yet. Open the link in the email, then try again.');
+        setVerifyEmailMessage('error', 'Not confirmed yet.');
         if (!state.pollTimer) startEmailVerificationPolling();
       }
       return;
@@ -766,7 +766,7 @@ async function checkEmailVerified(trigger) {
       hideSpinner();
       if (emailVerification !== state) return;
       logAuthStep('verify-email-token-error', { source: trigger, code: error?.code, online: isOnline() });
-      setVerifyEmailMessage('error', 'Your email is confirmed, but signing in did not finish. Check your connection, then select "I\'ve confirmed it".');
+      setVerifyEmailMessage('error', 'Sign-in did not finish. Try again.');
       return;
     }
     if (emailVerification !== state) {
