@@ -271,10 +271,15 @@ describe('onboarding hold in the state manager', () => {
     expect(holdChecks()).toHaveLength(2);
   });
 
-  test('logout clears the hold', () => {
+  test('logout clears the hold and re-checks recording', () => {
     sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
+    checkRecording.mockClear();
+    checkRecording.mockImplementation(() => {
+      expect(state.isOnboardingHoldActive()).toBe(false);
+    });
     sendIpc('logout');
     expect(state.isOnboardingHoldActive()).toBe(false);
+    expect(checkRecording).toHaveBeenCalledWith('logout');
   });
 
   test('the renderer resetting on sign-out clears the hold', () => {

@@ -7,12 +7,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const {
-  shouldSampleScreenPermissionOnHeartbeat,
-  HEARTBEAT_PERMISSION_SAMPLE_RATE
-} = require('../screenPermissionHeartbeat');
+const { loadMainJs } = require('./main-js-sandbox');
 
 const ROOT = path.join(__dirname, '..', '..');
+const HEARTBEAT_PERMISSION_SAMPLE_RATE = 0.1;
 
 // The decision as main.js made it before the hold existed.
 function previousDecision({ source, platform, hasPermission, inFlight, tccStatus, randomValue }) {
@@ -47,18 +45,32 @@ function* matrix() {
   }
 }
 
+// main.js's maybeScheduleHeartbeatPermissionSample, run with the given inputs.
+// A probe that starts calls checkScreenCapturePermission('heartbeat-sample').
+const { sandbox } = loadMainJs({
+  functions: ['isOnboardingHeld', 'maybeScheduleHeartbeatPermissionSample']
+}, {
+  HEARTBEAT_PERMISSION_SAMPLE_RATE,
+  recordSignal: () => {},
+  log: { warn: () => {} }
+});
+
 function decide(input, held) {
-  const tccReads = [];
-  const result = shouldSampleScreenPermissionOnHeartbeat({
-    source: input.source,
-    platform: input.platform,
-    hasPermission: input.hasPermission,
-    inFlight: input.inFlight,
-    readTccStatus: () => { tccReads.push(1); return input.tccStatus; },
-    isOnboardingHoldActive: () => held,
-    random: () => input.randomValue
+  let tccReads = 0;
+  const probes = [];
+  Object.assign(sandbox, {
+    stateManager: {
+      hasScreenCapturePermission: () => input.hasPermission,
+      isOnboardingHoldActive: () => held
+    },
+    heartbeatPermissionSampleInFlight: input.inFlight,
+    process: { platform: input.platform },
+    getMacScreenAccessStatus: () => { tccReads += 1; return input.tccStatus; },
+    Math: Object.assign(Object.create(Math), { random: () => input.randomValue }),
+    checkScreenCapturePermission: (source) => { probes.push(source); return new Promise(() => {}); }
   });
-  return { result, tccReads: tccReads.length };
+  sandbox.maybeScheduleHeartbeatPermissionSample(input.source);
+  return { result: probes.length === 1, tccReads };
 }
 
 describe('heartbeat screen-permission probe', () => {
@@ -101,33 +113,31 @@ describe('heartbeat screen-permission probe', () => {
 });
 
 describe('heartbeat probe wiring', () => {
-  const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
-  const mainState = fs.readFileSync(path.join(ROOT, 'src-main', 'main-state.js'), 'utf8');
-
-  test('its only caller is checkAndAdjustRecording, right after the TCC reconcile', () => {
-    const calls = [...main.matchAll(/maybeScheduleHeartbeatPermissionSample\(/g)];
-    // The definition and one call.
-    expect(calls).toHaveLength(2);
-    expect(main).toMatch(/function checkAndAdjustRecording\(source = 'unknown'\) \{\s*(\/\/[^\n]*\n\s*)*reconcileScreenPermissionFromTCC\(source\);\s*maybeScheduleHeartbeatPermissionSample\(source\);/);
+  test('checkAndAdjustRecording runs the probe check with its own source, after the TCC reconcile', () => {
+    const calls = [];
+    const { sandbox: recording } = loadMainJs({ functions: ['checkAndAdjustRecording'] }, {
+      recordSignal: () => {},
+      reconcileScreenPermissionFromTCC: (source) => calls.push(['reconcile', source]),
+      maybeScheduleHeartbeatPermissionSample: (source) => calls.push(['probe', source]),
+      stateManager: { isAuthenticated: () => true, hasValidAccess: () => true, isOnboardingHoldActive: () => false, getRecordingBlocker: () => null },
+      isCapturing: () => true,
+      notifyOnboardingHoldState: () => {},
+      updateTrayIcon: () => {},
+      sendOverlayState: () => {},
+      refreshMenus: () => {},
+      lastRecordingAdjustAt: 0,
+      hasShownInactiveBanner: false,
+      mainWindow: null
+    });
+    recording.checkAndAdjustRecording('state-validation');
+    expect(calls).toEqual([['reconcile', 'state-validation'], ['probe', 'state-validation']]);
   });
 
   test('only the state-validation heartbeat passes the source that can probe', () => {
-    const fromMain = [...main.matchAll(/checkAndAdjustRecording\('state-validation'\)/g)];
-    const fromState = [...mainState.matchAll(/checkAndAdjustRecording\('state-validation'\)/g)];
-    expect(fromMain).toHaveLength(0);
-    expect(fromState).toHaveLength(1);
-  });
-
-  test('main.js passes the real hold and macOS TCC read to the decision', () => {
-    expect(main).toContain('readTccStatus: getMacScreenAccessStatus');
-    expect(main).toContain("isOnboardingHoldActive: () => stateManager?.isOnboardingHoldActive?.() === true");
-  });
-
-  test('every way the hold ends re-checks recording, which reconciles macOS TCC first', () => {
-    // syncOnboardingHold adjusts recording when the hold turns off (snapshot, expiry,
-    // account token); start-recording adjusts in main.js; logout adjusts in its handler.
-    expect(mainState).toMatch(/if \(adjust && checkAndAdjustRecording\) checkAndAdjustRecording\(source\);/);
-    expect(main).toMatch(/stateManager\.releaseOnboardingHold\(\);\s*checkAndAdjustRecording\('onboarding-start'\);/);
-    expect(mainState).toMatch(/resetSessionState\(\);[\s\S]{0,120}checkAndAdjustRecording\('logout'\)/);
+    // No caller can be checked by running it, so the source's uses are counted.
+    const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+    const mainState = fs.readFileSync(path.join(ROOT, 'src-main', 'main-state.js'), 'utf8');
+    expect([...main.matchAll(/checkAndAdjustRecording\('state-validation'\)/g)]).toHaveLength(0);
+    expect([...mainState.matchAll(/checkAndAdjustRecording\('state-validation'\)/g)]).toHaveLength(1);
   });
 });

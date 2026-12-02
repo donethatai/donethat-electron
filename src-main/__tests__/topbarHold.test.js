@@ -6,35 +6,22 @@
 
 const fs = require('fs');
 const path = require('path');
-const { topbarHoldVisibility, TOPBAR_HOLD_CONTROLS } = require('../../src/topbar-hold');
 
 const ROOT = path.join(__dirname, '..', '..');
-const ALL_VISIBLE = { recordingControl: true, finishDay: true, askDon: true };
-const ALL_HIDDEN = { recordingControl: false, finishDay: false, askDon: false };
 
-describe('top bar during the onboarding hold', () => {
-  test('held and signed in: all three are hidden', () => {
-    expect(topbarHoldVisibility({ held: true, signedIn: true })).toEqual(ALL_HIDDEN);
-  });
-
-  test.each([
-    ['not held', { held: false, signedIn: true }],
-    ['signed out (logout ends the hold)', { held: true, signedIn: false }],
-    ['hold state unknown', { signedIn: true }],
-    ['a non-boolean hold', { held: 'true', signedIn: true }],
-    ['no input', undefined]
-  ])('%s: all three are shown', (_label, input) => {
-    expect(topbarHoldVisibility(input)).toEqual(ALL_VISIBLE);
-  });
-
-  test('covers exactly the three controls', () => {
-    expect(TOPBAR_HOLD_CONTROLS).toEqual(['recordingControl', 'finishDay', 'askDon']);
-  });
-});
-
+// index.js is the whole host window (Firebase, DOM), so the top bar's handling
+// of the hold is checked as text.
 describe('top bar wiring', () => {
   const index = fs.readFileSync(path.join(ROOT, 'src', 'index.js'), 'utf8');
   const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+
+  test('only an explicit hold for a signed-in user hides the three controls', () => {
+    const body = index.slice(index.indexOf('function applyOnboardingHoldToTopbar'), index.indexOf("ipcRenderer.on('onboarding:hold-state'"));
+    expect(body).toContain('const visible = !(onboardingHeld === true && !!auth.currentUser);');
+    for (const control of ['recordingControl', 'finishDayBtn', 'askDonBtn']) {
+      expect(body).toContain(`setTopbarControlVisible(${control}, visible);`);
+    }
+  });
 
   test('the renderer reads the hold at start, on every change, and on sign-out', () => {
     expect(index).toContain("ipcRenderer.on('onboarding:hold-state'");
@@ -44,7 +31,7 @@ describe('top bar wiring', () => {
 
   test('hiding closes the recording menu, showing restores the pause state', () => {
     const body = index.slice(index.indexOf('function applyOnboardingHoldToTopbar'), index.indexOf("ipcRenderer.on('onboarding:hold-state'"));
-    expect(body).toContain('if (!visible.recordingControl) toggleRecordingMenu(false);');
+    expect(body).toContain('if (!visible) toggleRecordingMenu(false);');
     expect(body).toContain("ipcRenderer.invoke('getInitialPauseState')");
   });
 

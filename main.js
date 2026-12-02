@@ -78,7 +78,6 @@ const {
   wasMacScreenPermissionAsked,
   stopLinuxScreenshotCommandForQuit
 } = require('./src-main/captureScreenshots')
-const { shouldSampleScreenPermissionOnHeartbeat } = require('./src-main/screenPermissionHeartbeat')
 const { initWindowsPermissionHandling, checkPermissions: checkWindowsPermission } = require('./src-main/captureWindows')
 const { checkMicrophonePermission } = require('./src-main/captureAudio')
 
@@ -4044,6 +4043,7 @@ function stopRecording() {
 //     or (b) several consecutive non-macOS denied probes.
 let consecutiveDeniedScreenProbes = 0;
 const SCREEN_DENY_CONFIRMATION_THRESHOLD = 3;
+const HEARTBEAT_PERMISSION_SAMPLE_RATE = 0.1;
 let heartbeatPermissionSampleInFlight = false;
 
 function broadcastScreenPermissionChange(hasPermission, source) {
@@ -4088,18 +4088,20 @@ function reconcileScreenPermissionFromTCC(source = 'reconcile') {
 // When cached permission is still denied after TCC reconcile, occasionally run a
 // full desktopCapturer probe on the state-validation heartbeat (~1 in 10 ticks).
 // Skips when macOS TCC definitively says denied/restricted (probe cannot help).
-// On macOS it waits while the onboarding hold is active: the setup flow raises
-// the Screen Recording prompt itself (see screenPermissionHeartbeat.js).
 function maybeScheduleHeartbeatPermissionSample(source) {
-  const shouldSample = shouldSampleScreenPermissionOnHeartbeat({
-    source,
-    platform: process.platform,
-    hasPermission: !!stateManager?.hasScreenCapturePermission(),
-    inFlight: heartbeatPermissionSampleInFlight,
-    readTccStatus: getMacScreenAccessStatus,
-    isOnboardingHoldActive: () => stateManager?.isOnboardingHoldActive?.() === true
-  });
-  if (!shouldSample) return;
+  if (source !== 'state-validation') return;
+  if (stateManager?.hasScreenCapturePermission()) return;
+  if (heartbeatPermissionSampleInFlight) return;
+
+  if (process.platform === 'darwin') {
+    const tccStatus = getMacScreenAccessStatus();
+    if (tccStatus === 'denied' || tccStatus === 'restricted') return;
+    // The probe can raise the Screen Recording prompt; while a new account is
+    // held, the setup flow raises it itself.
+    if (isOnboardingHeld()) return;
+  }
+
+  if (Math.random() >= HEARTBEAT_PERMISSION_SAMPLE_RATE) return;
 
   heartbeatPermissionSampleInFlight = true;
   try { recordSignal('screen_permission_heartbeat_sample', { scheduled: '1' }); } catch (_) {}

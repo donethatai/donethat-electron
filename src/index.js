@@ -19,7 +19,6 @@ const {
   stopPushingSourcesState
 } = require('./onboarding-bridge.js');
 const { showBanner } = require('./notify.js');
-const { topbarHoldVisibility } = require('./topbar-hold.js');
 const {
   drainPendingPortalBridge,
   shouldSendGenericPortalToken
@@ -2117,7 +2116,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // A new account finishing setup in the web app: nothing records yet, so the
   // recording control, Finish Day and Ask Don are hidden until the hold ends
-  // (main sends every change; see topbar-hold.js).
+  // (main sends every change). Anything but an explicit hold for a signed-in
+  // user shows them, so an account that is not held never loses them.
   const recordingControl = recordingBtn?.closest('.recording-control') || null;
   const finishDayBtn = document.getElementById('generateSummaryBtn');
   const askDonBtn = document.getElementById('openChatBtn');
@@ -2126,14 +2126,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (element) element.style.display = visible ? '' : 'none';
   }
   function applyOnboardingHoldToTopbar() {
-    const visible = topbarHoldVisibility({ held: onboardingHeld, signedIn: !!auth.currentUser });
-    if (!visible.recordingControl) toggleRecordingMenu(false);
+    const visible = !(onboardingHeld === true && !!auth.currentUser);
+    if (!visible) toggleRecordingMenu(false);
     const wasHidden = recordingControl?.style.display === 'none';
-    setTopbarControlVisible(recordingControl, visible.recordingControl);
-    setTopbarControlVisible(finishDayBtn, visible.finishDay);
-    setTopbarControlVisible(askDonBtn, visible.askDon);
+    setTopbarControlVisible(recordingControl, visible);
+    setTopbarControlVisible(finishDayBtn, visible);
+    setTopbarControlVisible(askDonBtn, visible);
     // Back from hidden: show the pause state as it is now.
-    if (wasHidden && visible.recordingControl) {
+    if (wasHidden && visible) {
       ipcRenderer.invoke('getInitialPauseState')
         .then((isPaused) => setRecordingIcon(isPaused))
         .catch(() => {});
