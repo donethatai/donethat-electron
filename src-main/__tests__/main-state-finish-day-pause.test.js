@@ -9,8 +9,9 @@ let recordSignalSpy;
 // Finish day pauses while the summary is drafted and reviewed. A submitted
 // summary keeps that pause; leaving the review without a submit while the app
 // runs undoes it, but never a pause the user or work hours set in the meantime.
-// Signing out and the next app start (quit, crash, update) drop the hold and
-// leave the pause as it is: a relaunch never resumes recording by itself.
+// The hold lives in memory only, so signing out and the next app start (quit,
+// crash, update) leave the pause as it is: a relaunch never resumes recording
+// by itself.
 
 let mainStateModule;
 let state;
@@ -143,6 +144,44 @@ describe('Finish day pause', () => {
     expect(state.isPaused()).toBe(true);
   });
 
+  test('a pause that was already there is left alone, and a cancel keeps it', async () => {
+    await initAt('2026-11-11T12:00:00');
+    state.pauseRecording(60 * 60 * 1000, null);
+    const savedPause = { ...mocks.mockStore.store.pauseState };
+
+    sendIpc('pauseUntilTomorrow', { source: 'finish-day' });
+    expect(mocks.mockStore.store.pauseState).toEqual(savedPause);
+
+    sendIpc('finishDay:restorePause');
+    expect(state.isPaused()).toBe(true);
+    expect(mocks.mockStore.store.pauseState).toEqual(savedPause);
+  });
+
+  test('a restore with no Finish day run open changes nothing', async () => {
+    await initAt('2026-11-11T12:00:00');
+    sendIpc('finishDay:restorePause');
+    expect(state.isPaused()).toBe(false);
+
+    state.pauseRecording(60 * 60 * 1000, null);
+    checkRecording.mockClear();
+    sendIpc('finishDay:restorePause');
+    expect(state.isPaused()).toBe(true);
+    expect(checkRecording).not.toHaveBeenCalled();
+    expect(restoreSignals()).toEqual([]);
+  });
+
+  test('submitting pauses for the rest of the day even if the review pause was undone', async () => {
+    await initAt('2026-11-11T12:00:00');
+    sendIpc('pauseUntilTomorrow', { source: 'finish-day' });
+    // e.g. Setup opened while the draft was generated.
+    sendIpc('finishDay:restorePause');
+    expect(state.isPaused()).toBe(false);
+
+    sendIpc('summarySubmitted', { lastSummaryPeriodEnd: Date.now() });
+    expect(state.isPaused()).toBe(true);
+    expect(mocks.mockStore.store.pauseState.reason).toBe('pause-today');
+  });
+
   test('outside work hours, a manual resume is restored too', async () => {
     await initAt('2026-11-11T20:00:00', { start: '09:00', end: '17:00' });
     // The user resumed outside work hours: recording runs on a manual override.
@@ -167,18 +206,14 @@ describe('Finish day pause', () => {
 });
 
 describe('Finish day pause across restarts and sign-out', () => {
-  test('the hold is saved with the pause and cleared by a submit', async () => {
+  test('only the pause is saved, never the hold', async () => {
     await initAt('2026-11-11T12:00:00');
     sendIpc('pauseUntilTomorrow', { source: 'finish-day' });
+    expect(Object.keys(mocks.mockStore.store.pauseState).sort()).toEqual(['endTime', 'reason']);
     expect(mocks.mockStore.store.pauseState.reason).toBe('pause-today');
-    expect(mocks.mockStore.store.pauseState.finishDayHold).toEqual({ previousManualOverride: false });
-
-    sendIpc('summarySubmitted', { lastSummaryPeriodEnd: Date.now() });
-    expect(mocks.mockStore.store.pauseState.finishDayHold).toBeNull();
-    expect(state.isPaused()).toBe(true);
   });
 
-  test('a crash during the review: the next start keeps the pause and drops the hold', async () => {
+  test('a crash during the review: the next start keeps the pause until the day ends', async () => {
     await initAt('2026-11-11T12:00:00');
     sendIpc('pauseUntilTomorrow', { source: 'finish-day' });
     const pausedUntil = mocks.mockStore.store.pauseState.endTime;
@@ -186,10 +221,8 @@ describe('Finish day pause across restarts and sign-out', () => {
     await restartApp();
 
     expect(state.isPaused()).toBe(true);
-    expect(mocks.mockStore.store.pauseState.reason).toBe('pause-today');
-    expect(mocks.mockStore.store.pauseState.endTime).toBe(pausedUntil);
-    expect(mocks.mockStore.store.pauseState.finishDayHold).toBeNull();
-    expect(restoreSignals()).toEqual([{ restored: false, source: 'startup' }]);
+    expect(mocks.mockStore.store.pauseState).toEqual({ endTime: pausedUntil, reason: 'pause-today' });
+    expect(restoreSignals()).toEqual([]);
   });
 
   test('after a restart, a late restore or a dashboard load cannot undo the pause', async () => {
@@ -212,7 +245,8 @@ describe('Finish day pause across restarts and sign-out', () => {
     await restartApp({ quit: true });
 
     expect(state.isPaused()).toBe(true);
-    expect(mocks.mockStore.store.pauseState.finishDayHold).toBeNull();
+    sendIpc('finishDay:restorePause', { source: 'dashboard-init' });
+    expect(state.isPaused()).toBe(true);
   });
 
   test('the pause a restart kept ends with the day, as before', async () => {

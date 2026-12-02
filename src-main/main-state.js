@@ -17,8 +17,9 @@ let pauseState = {
 };
 const PAUSE_REASON_PAUSE_TODAY = 'pause-today';
 // Set while a Finish day pause can still be undone (see finishDayPause.js).
-// Any other change to the pause drops it. Saved with the pause state, so a
-// quit, crash or update restart during the review is undone on the next start.
+// Any other change to the pause drops it. Memory only: after a quit, crash or
+// update restart there is nothing to undo, so the saved pause lasts until the
+// day ends.
 let finishDayPauseHold = null; // { previousManualOverride }
 // Defaults match the backend's (functions/src/settings.ts): every day, all day.
 let userWorkdays = [0, 1, 2, 3, 4, 5, 6]; // 0=Sun, 6=Sat
@@ -642,15 +643,6 @@ async function initState(options = {}) {
     loadSummaryTimestamp();
 
     resume();
-
-    // A Finish day hold saved by the previous run: its review ended with the
-    // app (quit, crash, update restart) and was never submitted. The user
-    // clicked Finish day, so a relaunch must not quietly start recording again:
-    // the pause stays until the day ends, and only the hold is dropped.
-    if (finishDayPauseHold) {
-      recordSignal('finish_day_pause_restore', { restored: false, source: 'startup' });
-      _dropFinishDayPauseHold();
-    }
     
     // Set up IPC handlers
     setupIPCHandlers();
@@ -1065,7 +1057,7 @@ function _checkWorkdayEndNotification() {
 
 function _clearPauseStateAndCheckRecording(source = 'clear-pause') {
   recordPauseStateCleared(source);
-  _dropFinishDayPauseHold();
+  finishDayPauseHold = null;
 
   if (pauseState.timeoutId) {
     clearTimeout(pauseState.timeoutId);
@@ -1317,25 +1309,10 @@ function savePauseState() {
 
   const stateToSave = {
     endTime: pauseState.endTime ? pauseState.endTime.getTime() : null,
-    reason: pauseState.reason,
-    finishDayHold: finishDayPauseHold
-      ? { previousManualOverride: finishDayPauseHold.previousManualOverride === true }
-      : null
+    reason: pauseState.reason
   };
   
   safeStoreOperation(() => store.set('pauseState', stateToSave), 'save pause state');
-}
-
-// Drops the Finish day hold in memory and in the saved pause state, leaving the
-// pause itself as it is.
-function _dropFinishDayPauseHold() {
-  finishDayPauseHold = null;
-  safeStoreOperation(() => {
-    const saved = store.get('pauseState');
-    if (saved && saved.finishDayHold) {
-      store.set('pauseState', { ...saved, finishDayHold: null });
-    }
-  }, 'drop finish day hold');
 }
 
 // Undoes the Finish day pause if it is still the one Finish day set: clears it,
@@ -1349,12 +1326,9 @@ function _restoreFinishDayPause(source) {
     reason: pauseState.reason
   });
   recordSignal('finish_day_pause_restore', { restored: restorable, source });
-  if (!restorable) {
-    _dropFinishDayPauseHold();
-    return false;
-  }
-
   finishDayPauseHold = null;
+  if (!restorable) return false;
+
   recordPauseStateCleared('finish-day-restore');
   if (pauseState.timeoutId) {
     clearTimeout(pauseState.timeoutId);
@@ -1395,9 +1369,6 @@ function loadPauseState() {
         timeoutId: setTimeout(() => _handlePauseTimeout(savedState.reason), remainingDuration),
         reason: savedState.reason
       };
-      finishDayPauseHold = savedState.finishDayHold
-        ? { previousManualOverride: savedState.finishDayHold.previousManualOverride === true }
-        : null;
       
       return true;
     } else {
@@ -1728,31 +1699,33 @@ function setupIPCHandlers() {
     return isPaused();
   });
 
-  // From dashboard. Finish day sends { source: 'finish-day' }: that pause
-  // lasts while the summary is drafted and reviewed. 'summarySubmitted' keeps
-  // it; 'finishDay:restorePause' undoes it; the next start and logout drop it.
+  // From dashboard. Finish day sends { source: 'finish-day' } on its click:
+  // recording pauses while the summary is drafted and reviewed, unless it is
+  // already paused (that pause, set by the user or work hours, is left alone).
+  // 'summarySubmitted' keeps it; 'finishDay:restorePause' undoes it; logout and
+  // the next start drop it.
   ipcMain.on('pauseUntilTomorrow', (event, options) => {
     if (!isManualPauseAllowed()) {
       return;
     }
-    const mainWindow = event.sender.getOwnerBrowserWindow();
     const fromFinishDay = options?.source === 'finish-day';
-    const wasPaused = isPaused();
+    if (fromFinishDay && isPaused()) return;
+    const mainWindow = event.sender.getOwnerBrowserWindow();
     const previousManualOverride = manualOverrideWorkHours;
     pauseForToday(mainWindow);
-    if (fromFinishDay && !wasPaused && isPaused() && pauseState.reason === PAUSE_REASON_PAUSE_TODAY) {
+    if (fromFinishDay && isPaused() && pauseState.reason === PAUSE_REASON_PAUSE_TODAY) {
       finishDayPauseHold = { previousManualOverride };
-      savePauseState();
     }
   });
 
   // Finish day ended without a submitted summary (cancel, close, nothing to
-  // summarize, error): put recording back the way it was before the click.
-  // The dashboard also sends { source: 'dashboard-init' } when it loads, in
-  // case it reloaded during a review; without a hold that is a no-op.
+  // summarize, error, Setup opened): put recording back the way it was before
+  // the click. The dashboard sends this on every such exit and with
+  // { source: 'dashboard-init' } when it loads, in case it reloaded during a
+  // review; without a hold it is a no-op.
   ipcMain.on('finishDay:restorePause', (event, options) => {
+    if (!finishDayPauseHold) return;
     const fromDashboardInit = options?.source === 'dashboard-init';
-    if (fromDashboardInit && !finishDayPauseHold) return;
     if (!_restoreFinishDayPause(fromDashboardInit ? 'dashboard-init' : 'review-ended')) return;
 
     const ownerWindow = event?.sender?.getOwnerBrowserWindow?.();
@@ -1771,8 +1744,12 @@ function setupIPCHandlers() {
 
   // Listen for summary submission events
   ipcMain.on('summarySubmitted', (event, data) => {
-    // The summary is in: the Finish day pause now stands until the day ends.
-    _dropFinishDayPauseHold();
+    // The summary is in: recording stays paused until the day ends. The pause
+    // from the click stands; if it was undone meanwhile, pause now.
+    finishDayPauseHold = null;
+    if (isManualPauseAllowed() && !isPaused()) {
+      pauseForToday(event?.sender?.getOwnerBrowserWindow?.() || null);
+    }
     // Check if we received the period end time
     if (data && data.lastSummaryPeriodEnd) {
       // Store the period end time

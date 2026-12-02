@@ -5,11 +5,6 @@ const { logAnalyticsEvent } = require('./analytics.js');
 const { getIsPaused } = require('./app-state.js');
 const { showBanner } = require('./notify.js');
 const { formatSummaryHeadline } = require('./summary-headline.js');
-const {
-  FINISH_DAY_OUTCOMES,
-  shouldPauseForFinishDay,
-  shouldRestoreAfterFinishDay
-} = require('./finish-day-pause.js');
 
 function emitTelemetrySignal(name, fields = {}) {
   try {
@@ -51,9 +46,7 @@ let navigateToView;
 let showSpinner;
 let hideSpinner;
 let currentPeriodEndTime = null;
-// True while recording is paused by Finish day and not yet kept by a submit.
-let finishDayPauseActive = false;
-// True from the Finish Day click until the run ends (endFinishDay), so a
+// True from the Finish Day click until the run ends, so a
 // second click cannot start another draft or drop the first one's pause.
 let finishDayRunning = false;
 
@@ -106,27 +99,18 @@ function setFinishDayRunning(running) {
 
 // Finish day pauses recording from the click until the summary is submitted,
 // so captures taken during the review are not left out of it. Every way out of
-// a Finish Day run ends here. Leaving without a submit puts recording back as
-// it was (main only undoes its own pause), except when signing out.
-function endFinishDay(outcome) {
+// a Finish Day run without a submit ends here and asks main to put recording
+// back as it was; main only undoes the pause Finish day set, if it still stands.
+function endFinishDayWithoutSubmit() {
   setFinishDayRunning(false);
-  const restorePause = shouldRestoreAfterFinishDay({
-    pausedForFinishDay: finishDayPauseActive,
-    outcome
-  });
-  const hadPause = finishDayPauseActive;
-  finishDayPauseActive = false;
-  if (!hadPause) return;
-  emitTelemetrySignal('finish_day_end', { outcome, restorePause });
-  if (restorePause) {
-    try { ipcRenderer.send('finishDay:restorePause'); } catch (_) {}
-  }
+  try { ipcRenderer.send('finishDay:restorePause'); } catch (_) {}
 }
 
   // Reset to initial state. On sign-out the Finish day pause is left for main
   // to drop with the session instead of being undone.
   function resetSummaryState({ signedOut = false } = {}) {
-    endFinishDay(signedOut ? FINISH_DAY_OUTCOMES.SIGNED_OUT : FINISH_DAY_OUTCOMES.CANCELLED);
+    if (signedOut) setFinishDayRunning(false);
+    else endFinishDayWithoutSubmit();
     if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.add('hidden');
     const finishDayMessage = document.getElementById('finishDayMessage');
     if (finishDayMessage) finishDayMessage.classList.add('hidden');
@@ -165,14 +149,14 @@ function endFinishDay(outcome) {
 if (summaryCloseBtn) {
   summaryCloseBtn.addEventListener('click', () => {
     hideSummaryOverlay();
-    endFinishDay(FINISH_DAY_OUTCOMES.CANCELLED);
+    endFinishDayWithoutSubmit();
   });
 }
 
 if (summaryCancelBtn) {
   summaryCancelBtn.addEventListener('click', () => {
     hideSummaryOverlay();
-    endFinishDay(FINISH_DAY_OUTCOMES.CANCELLED);
+    endFinishDayWithoutSubmit();
   });
 }
 
@@ -278,13 +262,8 @@ if (summarySubmitBtn) {
         lastSummaryPeriodEnd: currentPeriodEndTime
       });
 
-      // The pause set at the click now stands until the day ends. If it was
-      // undone meanwhile (e.g. Setup opened during the draft), pause now.
-      const keptFinishDayPause = finishDayPauseActive;
-      endFinishDay(FINISH_DAY_OUTCOMES.SUBMITTED);
-      if (!keptFinishDayPause && !getIsPaused()) {
-        try { ipcRenderer.send("pauseUntilTomorrow"); } catch (_) {}
-      }
+      // Main keeps recording paused until the day ends.
+      setFinishDayRunning(false);
 
       logAnalyticsEvent('summary_submitted', {
           status: 'success',
@@ -324,23 +303,17 @@ if (summarySubmitBtn) {
       const finishDayMessage = document.getElementById('finishDayMessage');
       if (finishDayMessage) finishDayMessage.classList.remove('hidden');
       // Pause while the summary is drafted and reviewed. The draft covers
-      // captures up to now; recording on would leave the rest out of it.
-      // endFinishDay keeps the pause on submit or sign-out, undoes it otherwise.
+      // captures up to now; recording on would leave the rest out of it. Main
+      // leaves a pause that is already there alone, keeps this one on submit
+      // or sign-out and undoes it otherwise (endFinishDayWithoutSubmit).
       try {
-        const rendererPaused = !!getIsPaused();
-        const pausedForReview = shouldPauseForFinishDay({ rendererPaused });
         emitTelemetrySignal('finish_day_click', {
-          rendererPaused,
-          pausedForReview
+          rendererPaused: !!getIsPaused()
         });
-        if (pausedForReview) {
-          ipcRenderer.send("pauseUntilTomorrow", { source: 'finish-day' });
-          finishDayPauseActive = true;
-        }
+        ipcRenderer.send("pauseUntilTomorrow", { source: 'finish-day' });
       } catch (e) {
         emitTelemetrySignal('finish_day_click', {
-          rendererPaused: 'error',
-          pausedForReview: false
+          rendererPaused: 'error'
         });
         // No-op if IPC is unavailable
       }
@@ -377,7 +350,7 @@ if (summarySubmitBtn) {
           }
 
           if (summaryTasks.length === 0) {
-            endFinishDay(FINISH_DAY_OUTCOMES.EMPTY);
+            endFinishDayWithoutSubmit();
             showBanner('No activities found to summarize yet. Try again later.', {
               title: 'Empty Summary',
               sticky: false
@@ -427,7 +400,7 @@ if (summarySubmitBtn) {
           const finishDayMessage = document.getElementById('finishDayMessage');
           if (finishDayMessage) finishDayMessage.classList.add('hidden');
           console.error("Error generating summary:", error);
-          endFinishDay(FINISH_DAY_OUTCOMES.ERROR);
+          endFinishDayWithoutSubmit();
           
           // Show error notification instead of just logging
           showBanner(error.message || 'Failed to generate summary', {
