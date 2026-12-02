@@ -46,6 +46,10 @@ let navigateToView;
 let showSpinner;
 let hideSpinner;
 let currentPeriodEndTime = null;
+// The Finish Day run in progress, from the click until it ends, or null. A
+// second click cannot start another draft meanwhile, and a draft that arrives
+// after its run ended (e.g. Setup was opened while it was generated) is dropped.
+let finishDayRun = null;
 
 // Task-based state management
 let summaryTasks = [];       // {taskId, title, minutes, source, projectId, projectLabel}
@@ -89,8 +93,43 @@ function hideSummaryOverlay() {
   
   
 
-  // Reset to initial state
-  function resetSummaryState() {
+// Every control a run changes belongs to that run: starting or ending a run
+// resets them, and a request that settles after its run ended touches nothing.
+function setFinishDayRun(run) {
+  finishDayRun = run;
+  if (generateSummaryBtn) generateSummaryBtn.disabled = run !== null;
+  showSubmitInFlight(false);
+}
+
+// Finish day pauses recording from the click until the summary is submitted,
+// so captures taken during the review are not left out of it. Every way out of
+// a Finish Day run without a submit ends here and asks main to put recording
+// back as it was; main only undoes the pause Finish day set, if it still stands.
+function endFinishDayWithoutSubmit() {
+  setFinishDayRun(null);
+  try { ipcRenderer.send('finishDay:restorePause'); } catch (_) {}
+}
+
+// While a submit is being saved, the review cannot be submitted again,
+// cancelled or closed: the summary may already be in.
+function showSubmitInFlight(inFlight) {
+  if (summarySubmitBtn) {
+    summarySubmitBtn.disabled = inFlight;
+    if (inFlight) summarySubmitBtn.innerHTML = '<div class="spinner-small"></div> Submitting...';
+    else summarySubmitBtn.textContent = 'Submit';
+  }
+  if (summaryCancelBtn) summaryCancelBtn.disabled = inFlight;
+  if (summaryCloseBtn) summaryCloseBtn.disabled = inFlight;
+}
+
+  // Reset to initial state. On sign-out the Finish day pause is left for main
+  // to drop with the session instead of being undone. Anything else (Setup
+  // opening) during a submit leaves the run to the submit: a saved summary
+  // keeps the pause, a failed one undoes it.
+  function resetSummaryState({ signedOut = false } = {}) {
+    if (signedOut) setFinishDayRun(null);
+    else if (finishDayRun?.submitting) finishDayRun.closedDuringSubmit = true;
+    else endFinishDayWithoutSubmit();
     if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.add('hidden');
     const finishDayMessage = document.getElementById('finishDayMessage');
     if (finishDayMessage) finishDayMessage.classList.add('hidden');
@@ -118,6 +157,9 @@ function hideSummaryOverlay() {
     showSpinner = showBlockingSpinner;
     hideSpinner = hideBlockingSpinner;
     navigateToView = viewNavigator;
+    // A fresh dashboard has no review open. If it reloaded during one, main
+    // still holds that Finish day pause: undo it (a no-op without one).
+    try { ipcRenderer.send('finishDay:restorePause', { source: 'dashboard-init' }); } catch (_) {}
   }
 
 
@@ -125,13 +167,17 @@ function hideSummaryOverlay() {
 // Add event listeners for summary overlay buttons
 if (summaryCloseBtn) {
   summaryCloseBtn.addEventListener('click', () => {
+    if (finishDayRun?.submitting) return;
     hideSummaryOverlay();
+    endFinishDayWithoutSubmit();
   });
 }
 
 if (summaryCancelBtn) {
   summaryCancelBtn.addEventListener('click', () => {
+    if (finishDayRun?.submitting) return;
     hideSummaryOverlay();
+    endFinishDayWithoutSubmit();
   });
 }
 
@@ -183,6 +229,8 @@ if (summaryCustomInput && summaryAddCustomBtn) {
 
 if (summarySubmitBtn) {
   summarySubmitBtn.addEventListener('click', () => {
+    // Only the open review of the current run, and only once at a time.
+    if (!finishDayRun || finishDayRun.submitting) return;
     // Flush any pending custom task from the input
     const pendingTitle = summaryCustomInput?.value.trim();
     if (pendingTitle) {
@@ -195,10 +243,13 @@ if (summarySubmitBtn) {
       customTasks.push({ title: pendingTitle, durationMinutes, projectId });
     }
 
-    summarySubmitBtn.disabled = true;
-    summarySubmitBtn.innerHTML = '<div class="spinner-small"></div> Submitting...';
-
     const commentText = summaryCommentInput.value.trim();
+    // What this submit is about, read now: a sign-out while it is saved ends
+    // the run and clears the review state.
+    const run = finishDayRun;
+    const periodEnd = currentPeriodEndTime;
+    run.submitting = true;
+    showSubmitInFlight(true);
 
     const removeTaskIds = [];
     const taskProjectAssignments = [];
@@ -229,13 +280,18 @@ if (summarySubmitBtn) {
     }
 
     saveFinalSummaryFunction(payload).then(() => {
-      summarySubmitBtn.disabled = false;
-      summarySubmitBtn.textContent = 'Submit';
+      run.submitting = false;
+      // The run ended while the summary was saved (e.g. sign-out): nothing
+      // here belongs to the session or the run that is current now.
+      if (finishDayRun !== run) return;
 
       ipcRenderer.send("summarySubmitted", {
         timestamp: Date.now(),
-        lastSummaryPeriodEnd: currentPeriodEndTime
+        lastSummaryPeriodEnd: periodEnd
       });
+
+      // Main keeps recording paused until the day ends.
+      setFinishDayRun(null);
 
       logAnalyticsEvent('summary_submitted', {
           status: 'success',
@@ -252,8 +308,11 @@ if (summarySubmitBtn) {
       resetSummaryState();
 
     }).catch((error) => {
-      summarySubmitBtn.disabled = false;
-      summarySubmitBtn.textContent = 'Submit';
+      run.submitting = false;
+      if (finishDayRun !== run) return;
+      showSubmitInFlight(false);
+      // The review was closed meanwhile (Setup opened): nothing was submitted.
+      if (run && run.closedDuringSubmit) endFinishDayWithoutSubmit();
       console.error("Error submitting summary:", error);
       showBanner(`Error submitting summary: ${error.message}`, { title: 'Summary', sticky: true });
       
@@ -269,30 +328,32 @@ if (summarySubmitBtn) {
   // Update the event listener for the generate summary button
   if (generateSummaryBtn) {
     generateSummaryBtn.addEventListener('click', async () => {
+      if (finishDayRun) return;
+      const run = {};
+      setFinishDayRun(run);
       if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.remove('hidden');
       const finishDayMessage = document.getElementById('finishDayMessage');
       if (finishDayMessage) finishDayMessage.classList.remove('hidden');
-      // Immediately pause until tomorrow when finishing the day, if not already paused
+      // Pause while the summary is drafted and reviewed. The draft covers
+      // captures up to now; recording on would leave the rest out of it. Main
+      // leaves a pause that is already there alone, keeps this one on submit
+      // or sign-out and undoes it otherwise (endFinishDayWithoutSubmit).
       try {
-        const rendererPaused = !!getIsPaused();
-        const sentPauseUntilTomorrow = !rendererPaused;
         emitTelemetrySignal('finish_day_click', {
-          rendererPaused,
-          sentPauseUntilTomorrow
+          rendererPaused: !!getIsPaused()
         });
-        if (sentPauseUntilTomorrow) {
-          ipcRenderer.send("pauseUntilTomorrow");
-        }
+        ipcRenderer.send("pauseUntilTomorrow", { source: 'finish-day' });
       } catch (e) {
         emitTelemetrySignal('finish_day_click', {
-          rendererPaused: 'error',
-          sentPauseUntilTomorrow: false
+          rendererPaused: 'error'
         });
         // No-op if IPC is unavailable
       }
 
       generateRawSummaryFunction()
         .then((result) => {
+          // The run ended while its draft was generated: leave it.
+          if (finishDayRun !== run) return;
           if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.add('hidden');
           const finishDayMessage = document.getElementById('finishDayMessage');
           if (finishDayMessage) finishDayMessage.classList.add('hidden');
@@ -323,10 +384,11 @@ if (summarySubmitBtn) {
           }
 
           if (summaryTasks.length === 0) {
-             showBanner('No activities found to summarize. If you are still working, resume DoneThat and try again later.', {
-               title: 'Empty Summary',
-               sticky: false
-             });
+            endFinishDayWithoutSubmit();
+            showBanner('No activities found to summarize yet. Try again later.', {
+              title: 'Empty Summary',
+              sticky: false
+            });
             logAnalyticsEvent('summary_generated', {
               status: 'empty',
               task_count: 0
@@ -368,10 +430,12 @@ if (summarySubmitBtn) {
           });
         })
         .catch((error) => {
+          if (finishDayRun !== run) return;
           if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.add('hidden');
           const finishDayMessage = document.getElementById('finishDayMessage');
           if (finishDayMessage) finishDayMessage.classList.add('hidden');
           console.error("Error generating summary:", error);
+          endFinishDayWithoutSubmit();
           
           // Show error notification instead of just logging
           showBanner(error.message || 'Failed to generate summary', {
