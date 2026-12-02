@@ -3,11 +3,9 @@
  *
  * The web page that asks only learns a fixed category, never the command's
  * error text (it holds the full command line and local paths); the detail stays
- * in the local log. Runs never overlap, and a request within a few seconds of
- * the last run gets that run's answer instead of starting another.
+ * in the local log. Runs never overlap: a request during a run gets its answer.
  */
 
-const SCREENSHOT_TEST_COOLDOWN_MS = 5000;
 const SCREENSHOT_TEST_ERRORS = ['command-not-found', 'timeout', 'no-screenshot', 'not-linux', 'failed'];
 
 /**
@@ -25,28 +23,17 @@ function categorizeScreenshotTestError(error) {
 /**
  * @param {object} deps
  * @param {() => Promise<{success: boolean, error?: string}>} deps.run  one test run
- * @param {() => number} [deps.now]
- * @param {number} [deps.cooldownMs]
  * @returns {() => Promise<{success: boolean, error?: string}>}
  */
-function createScreenshotTestGate({ run, now = Date.now, cooldownMs = SCREENSHOT_TEST_COOLDOWN_MS }) {
+function createScreenshotTestGate({ run }) {
   let inFlight = null;
-  let lastStartedAt = 0;
-  let lastResult = null;
 
   return function testOnce() {
     if (inFlight) return inFlight;
-    if (lastResult && now() - lastStartedAt < cooldownMs) return Promise.resolve(lastResult);
-
-    lastStartedAt = now();
     inFlight = Promise.resolve()
       .then(run)
       .catch(() => ({ success: false, error: 'failed' }))
-      .then((result) => {
-        lastResult = result;
-        inFlight = null;
-        return result;
-      });
+      .finally(() => { inFlight = null; });
     return inFlight;
   };
 }
@@ -54,6 +41,5 @@ function createScreenshotTestGate({ run, now = Date.now, cooldownMs = SCREENSHOT
 module.exports = {
   categorizeScreenshotTestError,
   createScreenshotTestGate,
-  SCREENSHOT_TEST_COOLDOWN_MS,
   SCREENSHOT_TEST_ERRORS
 };

@@ -157,6 +157,19 @@ describe('onboarding hold decision', () => {
     expect(hold.isActive()).toBe(false);
   });
 
+  test('one immediate capture per account session', () => {
+    const hold = createOnboardingHold();
+    hold.setAccount('a');
+    expect(hold.takeImmediateCapture()).toBe(true);
+    expect(hold.takeImmediateCapture()).toBe(false);
+    // Same account again (token refresh): still taken.
+    hold.setAccount('a');
+    expect(hold.takeImmediateCapture()).toBe(false);
+    // Another account finishing its own setup gets its own.
+    hold.setAccount('b');
+    expect(hold.takeImmediateCapture()).toBe(true);
+  });
+
   test('the uid is read from an ID token, and anything else gives none', () => {
     expect(uidFromIdToken(idToken('u1'))).toBe('u1');
     expect(uidFromIdToken('token')).toBeNull();

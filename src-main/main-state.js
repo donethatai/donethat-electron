@@ -693,6 +693,7 @@ async function initState(options = {}) {
       isOnboardingHoldActive,
       wasOnboardingHeldThisSession,
       releaseOnboardingHold,
+      takeOnboardingImmediateCapture,
       getRecordingBlocker
     };
   } catch (error) {
@@ -2849,6 +2850,12 @@ function isOnboardingHoldActive() {
   return onboardingHold.isActive();
 }
 
+// "Start recording" captures once right away: true the first time per account
+// session, false after that.
+function takeOnboardingImmediateCapture() {
+  return onboardingHold.takeImmediateCapture();
+}
+
 // Why recording is off right now, or null when it should run. main.js decides
 // recording from this and the setup flow's "start recording" reply names the
 // reason from it, so the two cannot drift apart.
@@ -3264,6 +3271,7 @@ module.exports = {
   isOnboardingHoldActive,
   wasOnboardingHeldThisSession,
   releaseOnboardingHold,
+  takeOnboardingImmediateCapture,
   getRecordingBlocker,
   getClientTelemetryEnabled,
   getGeminiApiKey,

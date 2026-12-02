@@ -3302,6 +3302,8 @@ ipcMain.handle('onboarding:start-recording', () => {
   if (blocker) return { ok: false, reason: blocker };
   if (!isCapturing()) return { ok: false, reason: 'not-recording' };
 
+  // One immediate capture per finished setup; a repeated click just records on.
+  if (!stateManager.takeOnboardingImmediateCapture()) return { ok: true, captureStarted: false };
   const capture = captureNow();
   return { ok: true, captureStarted: capture.started === true };
 });

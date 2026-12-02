@@ -33,7 +33,6 @@ const audioCapture = require('./captureAudio');
 const windowsCapture = require('./captureWindows');
 const networksCapture = require('./captureNetworks');
 const { watchForPermissionReturn } = require('./permissionFocus');
-const { createCaptureNow } = require('./captureNow');
 
 // Variable to track the capture interval
 let screenshotInterval = null;
@@ -1730,24 +1729,23 @@ function getInputDataSettings() {
 
 /**
  * Runs one capture cycle now when recording is on, instead of waiting for the
- * first-cycle delay. Never overlaps a running cycle; the regular interval then
- * continues from now.
+ * first-cycle delay (finishing setup in the web app shows a capture straight
+ * away). The regular interval then continues from now. A cycle still running is
+ * not doubled: _runCaptureCycle skips an overlap itself.
  * @returns {{started: boolean, reason?: string}}
  */
-const captureNow = createCaptureNow({
-  isCapturing,
-  isCycleInFlight: () => captureCycleInFlight,
-  runCycle: () => _runCaptureCycle().catch((error) => {
-    log.error('captureNow: Error during capture cycle:', error);
-  }),
-  cancelInitialDelay: () => {
-    if (initialCaptureDelayTimer) {
-      clearTimeout(initialCaptureDelayTimer);
-      initialCaptureDelayTimer = null;
-    }
-    scheduleRepeatingCaptureInterval();
+function captureNow() {
+  if (!isCapturing()) return { started: false, reason: 'not-recording' };
+  if (initialCaptureDelayTimer) {
+    clearTimeout(initialCaptureDelayTimer);
+    initialCaptureDelayTimer = null;
   }
-});
+  scheduleRepeatingCaptureInterval();
+  _runCaptureCycle().catch((error) => {
+    log.error('captureNow: Error during capture cycle:', error);
+  });
+  return { started: true };
+}
 
 module.exports = {
   captureAndSend,

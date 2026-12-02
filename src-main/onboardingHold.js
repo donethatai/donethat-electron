@@ -37,6 +37,8 @@ function createOnboardingHold({ now = Date.now } = {}) {
   let releasedFor = null; // null | 'start-recording' | 'expired'
   // Held at some point this session: setup is (or was) in progress here.
   let heldThisSession = false;
+  // Finishing setup captures once right away; this account has had it.
+  let immediateCaptureTaken = false;
 
   function reset() {
     held = false;
@@ -46,6 +48,7 @@ function createOnboardingHold({ now = Date.now } = {}) {
     accountFromToken = false;
     releasedFor = null;
     heldThisSession = false;
+    immediateCaptureTaken = false;
   }
 
   // Lets go once holdRecordingUntil has passed on this machine's clock.
@@ -147,6 +150,13 @@ function createOnboardingHold({ now = Date.now } = {}) {
     return heldThisSession;
   }
 
+  /** True once per account session: the one immediate capture of a finished setup. */
+  function takeImmediateCapture() {
+    if (immediateCaptureTaken) return false;
+    immediateCaptureTaken = true;
+    return true;
+  }
+
   /** When the active hold lets go by itself, or null. */
   function expiresAt() {
     return isActive() ? holdUntil : null;
@@ -156,7 +166,7 @@ function createOnboardingHold({ now = Date.now } = {}) {
     return accountUid;
   }
 
-  return { applySnapshot, setAccount, release, reset, isActive, wasHeldThisSession, expiresAt, getAccountUid };
+  return { applySnapshot, setAccount, release, reset, isActive, wasHeldThisSession, takeImmediateCapture, expiresAt, getAccountUid };
 }
 
 /**

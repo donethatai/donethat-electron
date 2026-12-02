@@ -1,78 +1,11 @@
 /**
  * Finishing setup in the web app captures once right away instead of after the
- * usual first-cycle delay. That must never produce a second, overlapping cycle.
+ * usual first-cycle delay. That must never produce a second, overlapping cycle,
+ * and a repeated "start recording" must not capture again.
  */
 
-const { createCaptureNow, CAPTURE_NOW_COOLDOWN_MS } = require('../captureNow');
-
-describe('createCaptureNow guard', () => {
-  function setup({ capturing = true } = {}) {
-    let clock = 1000;
-    let inFlight = false;
-    const runCycle = jest.fn(() => {
-      inFlight = true;
-      return new Promise(() => {});
-    });
-    const cancelInitialDelay = jest.fn();
-    const captureNow = createCaptureNow({
-      isCapturing: () => capturing,
-      isCycleInFlight: () => inFlight,
-      runCycle,
-      cancelInitialDelay,
-      now: () => clock
-    });
-    return {
-      captureNow,
-      runCycle,
-      cancelInitialDelay,
-      finishCycle: () => { inFlight = false; },
-      advance: (ms) => { clock += ms; }
-    };
-  }
-
-  test('does nothing while recording is off', () => {
-    const t = setup({ capturing: false });
-    expect(t.captureNow()).toEqual({ started: false, reason: 'not-recording' });
-    expect(t.runCycle).not.toHaveBeenCalled();
-    expect(t.cancelInitialDelay).not.toHaveBeenCalled();
-  });
-
-  test('runs one cycle and drops the pending first-cycle delay', () => {
-    const t = setup();
-    expect(t.captureNow()).toEqual({ started: true });
-    expect(t.runCycle).toHaveBeenCalledTimes(1);
-    expect(t.cancelInitialDelay).toHaveBeenCalledTimes(1);
-  });
-
-  test('never starts a second cycle while one is running', () => {
-    const t = setup();
-    t.captureNow();
-    t.advance(CAPTURE_NOW_COOLDOWN_MS * 2);
-    expect(t.captureNow()).toEqual({ started: false, reason: 'cycle-in-flight' });
-    expect(t.runCycle).toHaveBeenCalledTimes(1);
-  });
-
-  test('repeated clicks inside the cooldown start nothing more', () => {
-    const t = setup();
-    t.captureNow();
-    t.finishCycle();
-    t.advance(1000);
-    expect(t.captureNow()).toEqual({ started: false, reason: 'cooldown' });
-    t.advance(CAPTURE_NOW_COOLDOWN_MS);
-    expect(t.captureNow()).toEqual({ started: true });
-    expect(t.runCycle).toHaveBeenCalledTimes(2);
-  });
-
-  test('a cycle that throws synchronously is contained', () => {
-    const captureNow = createCaptureNow({
-      isCapturing: () => true,
-      isCycleInFlight: () => false,
-      runCycle: () => Promise.reject(new Error('boom')),
-      cancelInitialDelay: () => {}
-    });
-    expect(captureNow()).toEqual({ started: true });
-  });
-});
+const { loadMainJs } = require('./main-js-sandbox');
+const { createOnboardingHold } = require('../onboardingHold');
 
 describe('captureNow in the capture scheduler', () => {
   let capture;
@@ -172,15 +105,11 @@ describe('captureNow in the capture scheduler', () => {
     expect(screenshotCalls).toBe(0);
   });
 
-  test('captures now, never overlaps, and the first-cycle delay no longer fires', async () => {
+  test('captures now, and the first-cycle delay no longer fires', async () => {
     capture.startCaptureInterval();
     expect(capture.captureNow()).toEqual({ started: true });
     await Promise.resolve();
     expect(screenshotCalls).toBe(1);
-
-    // A second request while that cycle runs.
-    jest.advanceTimersByTime(CAPTURE_NOW_COOLDOWN_MS + 1);
-    expect(capture.captureNow()).toEqual({ started: false, reason: 'cycle-in-flight' });
 
     // The 60 s first-cycle timer was cancelled: had it fired, it would have
     // run into the cycle still in flight and been counted as an overlap.
@@ -189,5 +118,98 @@ describe('captureNow in the capture scheduler', () => {
     expect(screenshotCalls).toBe(1);
     expect(require('../telemetry').recordCaptureCycleSkippedOverlap).not.toHaveBeenCalled();
     expect(capture.isCapturing()).toBe(true);
+  });
+
+  test('a request while a cycle runs does not start a second one', async () => {
+    capture.startCaptureInterval();
+    capture.captureNow();
+    await Promise.resolve();
+    capture.captureNow();
+    await Promise.resolve();
+    expect(screenshotCalls).toBe(1);
+    expect(require('../telemetry').recordCaptureCycleSkippedOverlap).toHaveBeenCalledTimes(1);
+  });
+
+  // main.js's start-recording handler with this capture scheduler and a real
+  // hold: a new account finishing setup.
+  function startRecordingHandler({ blocker = null } = {}) {
+    const hold = createOnboardingHold();
+    hold.applySnapshot({ hold: true, uid: 'new-user', requestedAt: 1 });
+    const { handlers } = loadMainJs({ ipc: ['onboarding:start-recording'] }, {
+      stateManager: {
+        isOnboardingHoldActive: hold.isActive,
+        wasOnboardingHeldThisSession: hold.wasHeldThisSession,
+        releaseOnboardingHold: hold.release,
+        takeOnboardingImmediateCapture: hold.takeImmediateCapture,
+        getRecordingBlocker: () => (hold.isActive() ? 'onboarding-hold' : blocker)
+      },
+      // What main.js does once nothing blocks recording any more.
+      checkAndAdjustRecording: () => {
+        if (!hold.isActive() && !blocker && !capture.isCapturing()) capture.startCaptureInterval();
+      },
+      isCapturing: capture.isCapturing,
+      captureNow: capture.captureNow
+    });
+    return handlers['onboarding:start-recording'];
+  }
+
+  test('start recording from the setup flow captures right away, once', async () => {
+    const startRecording = startRecordingHandler();
+    expect(startRecording()).toEqual({ ok: true, captureStarted: true });
+    await Promise.resolve();
+    expect(screenshotCalls).toBe(1);
+
+    releaseScreenshot();
+    jest.advanceTimersByTime(1000);
+    await Promise.resolve();
+    expect(startRecording()).toEqual({ ok: true, captureStarted: false });
+    await Promise.resolve();
+    expect(screenshotCalls).toBe(1);
+  });
+
+  test('when something else blocks recording, nothing is captured and the reply says why', async () => {
+    const startRecording = startRecordingHandler({ blocker: 'paused' });
+    expect(startRecording()).toEqual({ ok: false, reason: 'paused' });
+    await Promise.resolve();
+    expect(screenshotCalls).toBe(0);
+  });
+});
+
+describe('start recording for an account that was never held', () => {
+  test('answers ok and touches nothing', () => {
+    const calls = [];
+    const { handlers } = loadMainJs({ ipc: ['onboarding:start-recording'] }, {
+      stateManager: {
+        isOnboardingHoldActive: () => false,
+        wasOnboardingHeldThisSession: () => false,
+        releaseOnboardingHold: () => calls.push('release'),
+        takeOnboardingImmediateCapture: () => true,
+        getRecordingBlocker: () => null
+      },
+      checkAndAdjustRecording: () => calls.push('adjust'),
+      isCapturing: () => true,
+      captureNow: () => { calls.push('capture'); return { started: true }; }
+    });
+    expect(handlers['onboarding:start-recording']()).toEqual({ ok: true, captureStarted: false });
+    expect(calls).toEqual([]);
+  });
+
+  test('a held account is released first, then recording is re-checked, then it captures', () => {
+    const calls = [];
+    let held = true;
+    const { handlers } = loadMainJs({ ipc: ['onboarding:start-recording'] }, {
+      stateManager: {
+        isOnboardingHoldActive: () => held,
+        wasOnboardingHeldThisSession: () => true,
+        releaseOnboardingHold: () => { held = false; calls.push('release'); },
+        takeOnboardingImmediateCapture: () => true,
+        getRecordingBlocker: () => (held ? 'onboarding-hold' : null)
+      },
+      checkAndAdjustRecording: (source) => calls.push(`adjust:${source}:${held ? 'held' : 'released'}`),
+      isCapturing: () => true,
+      captureNow: () => { calls.push('capture'); return { started: true }; }
+    });
+    expect(handlers['onboarding:start-recording']()).toEqual({ ok: true, captureStarted: true });
+    expect(calls).toEqual(['release', 'adjust:onboarding-start:released', 'capture']);
   });
 });
