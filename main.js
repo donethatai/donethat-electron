@@ -529,10 +529,6 @@ function registerGlobalShortcut() {
         if (!stateManager?.hasValidAccess()) {
           return;
         }
-        // Don waits until setup is finished (the top bar hides Ask Don meanwhile).
-        if (isOnboardingHeld()) {
-          return;
-        }
         
         if (!overlayWindow || overlayWindow.isDestroyed()) {
           createOverlayWindow();
@@ -2373,7 +2369,8 @@ app.whenReady().then(async () => {
     checkRecording: checkAndAdjustRecording, // for pause state changes
     navigateToView: navigateToView, // for notifications
     mainWindow: mainWindow, // window reference
-    overlayWindow: overlayWindow // overlay window reference
+    overlayWindow: overlayWindow, // overlay window reference
+    onOnboardingHoldChange: notifyOnboardingHoldState // top bar and Don follow the hold
   });
 
 
@@ -2720,7 +2717,7 @@ ipcMain.on('overlay:toggle', () => {
     // Check if overlay is currently visible
     if (overlayWindow.isVisible()) {
       hideOverlayWithoutFocusingMain();
-    } else if (!isOnboardingHeld()) {
+    } else {
       // Show the overlay (ensure current Space on macOS)
       showOverlayOnCurrentSpace();
     }
@@ -2729,7 +2726,6 @@ ipcMain.on('overlay:toggle', () => {
 
 ipcMain.on('overlay:show', () => {
   try {
-    if (isOnboardingHeld()) return;
     if (!overlayWindow || overlayWindow.isDestroyed()) {
       createOverlayWindow();
     }
@@ -3025,7 +3021,6 @@ function buildAppMenuTemplate() {
         accelerator: getHotkeyAccelerator(),
         enabled: !onboardingHeld,
         click: () => {
-          if (isOnboardingHeld()) return;
           try {
             showOverlayOnCurrentSpace();
           } catch (e) {}
@@ -3124,7 +3119,6 @@ function buildContextMenu({ trayHint = false } = {}) {
         if (!stateManager?.hasValidAccess()) {
           return;
         }
-        if (isOnboardingHeld()) return;
         try { showOverlayOnCurrentSpace() } catch (e) { }
       }
     },
@@ -3205,12 +3199,9 @@ function buildContextMenu({ trayHint = false } = {}) {
 
 // Central function to evaluate and adjust recording state based on all factors
 let hasShownInactiveBanner = false;
-let lastSentOnboardingHoldState = false;
 
-// Every hold change ends in checkAndAdjustRecording, so the top bar learns of it here.
+// main-state calls this whenever the onboarding hold turns on or off.
 function notifyOnboardingHoldState(held) {
-  if (held === lastSentOnboardingHoldState) return;
-  lastSentOnboardingHoldState = held;
   try {
     if (mainWindow && !mainWindow.isDestroyed?.()) mainWindow.webContents.send('onboarding:hold-state', held);
   } catch (_) {}
@@ -3234,9 +3225,6 @@ function checkAndAdjustRecording(source = 'unknown') {
     // Determine if we should be recording based on current conditions
     const isAuthenticated = stateManager?.isAuthenticated();
     const hasValidAccess = stateManager?.hasValidAccess();
-    // Only an explicit `holdRecording: true` from this account's settings holds.
-    const isOnboardingHold = stateManager?.isOnboardingHoldActive?.() === true;
-    notifyOnboardingHoldState(isOnboardingHold);
     const shouldBeRecording = stateManager?.getRecordingBlocker() === null;
     const now = Date.now()
     const sincePrevMs = lastRecordingAdjustAt > 0 ? (now - lastRecordingAdjustAt) : -1
@@ -3818,8 +3806,12 @@ function positionOverlayWindow() {
   overlayResizeAnchorBottom = y + winBounds.height
 }
 
-// Helper: Show overlay on the current Space (macOS) without switching Spaces
+// Helper: Show overlay on the current Space (macOS) without switching Spaces.
+// Every way of opening Don ends here, so this is where Don waits while a new
+// account finishes setup (the top bar hides Ask Don meanwhile). Hiding is not
+// affected.
 function showOverlayOnCurrentSpace(opts = {}) {
+  if (isOnboardingHeld()) return;
   const { noFocus = false, returnFocusToMainOnClose } = opts;
   try {
     if (returnFocusToMainOnClose !== undefined) {

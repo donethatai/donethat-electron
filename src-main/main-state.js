@@ -55,6 +55,7 @@ let userStatus = 'active'; // User status - 'active' or 'inactive'
 // Function references that will be set by main.js
 let checkAndAdjustRecording = null;
 let navigateToView = null;
+let onOnboardingHoldChange = null; // main.js: top bar and Don follow the hold
 let mainWindow = null;
 let overlayWindow = null;
 
@@ -627,6 +628,7 @@ async function initState(options = {}) {
   // Store callback functions
   checkAndAdjustRecording = options.checkRecording;
   navigateToView = options.navigateToView;
+  onOnboardingHoldChange = options.onOnboardingHoldChange || null;
   mainWindow = options.mainWindow;
   overlayWindow = options.overlayWindow;
   try {
@@ -2809,7 +2811,10 @@ function scheduleOnboardingHoldExpiry() {
 }
 
 // Brings the stored value, the expiry timer and recording in line with the
-// hold. `adjust: false` when the caller adjusts recording itself right after.
+// hold. Every change of the hold ends here, and this is the one place that
+// notices it: main.js is told (top bar, Don) and recording is re-checked, which
+// also refreshes the tray and menus. `adjust: false` when the caller adjusts
+// recording itself right after.
 function syncOnboardingHold(source, { adjust = true } = {}) {
   const active = onboardingHold.isActive();
   persistOnboardingHold();
@@ -2817,6 +2822,7 @@ function syncOnboardingHold(source, { adjust = true } = {}) {
   if (active === lastOnboardingHoldActive) return;
   lastOnboardingHoldActive = active;
   log.info(`[onboarding] recording hold ${active ? 'on' : 'off'} (${source})`);
+  if (onOnboardingHoldChange) onOnboardingHoldChange(active);
   if (adjust && checkAndAdjustRecording) checkAndAdjustRecording(source);
 }
 

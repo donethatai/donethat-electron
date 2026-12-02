@@ -197,6 +197,7 @@ describe('onboarding hold in the state manager', () => {
   let mainStateModule;
   let state;
   let checkRecording;
+  let holdChanges;
 
   function makeMockEvent() {
     return {
@@ -226,8 +227,10 @@ describe('onboarding hold in the state manager', () => {
     mocks.mockStore.set('userWorkdays', [0, 1, 2, 3, 4, 5, 6]);
     mocks.mockStore.set('userWorkhours', { start: '00:00', end: '23:59' });
     checkRecording = jest.fn();
+    holdChanges = jest.fn();
     state = await mainStateModule.initState({
       checkRecording,
+      onOnboardingHoldChange: holdChanges,
       navigateToView: jest.fn(),
       mainWindow: {
         webContents: { send: jest.fn() },
@@ -409,6 +412,30 @@ describe('onboarding hold in the state manager', () => {
     expect(state.releaseOnboardingHold()).toBe(false);
     expect(state.isOnboardingHoldActive()).toBe(false);
     expect(state.isPaused()).toBe(false);
+  });
+
+  test('each change of the hold is reported once, however it ends', () => {
+    const changes = () => holdChanges.mock.calls.map(([held]) => held);
+    sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
+    sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
+    expect(changes()).toEqual([true]);
+
+    // Released by start recording (the caller re-checks recording itself).
+    state.releaseOnboardingHold();
+    expect(changes()).toEqual([true, false]);
+
+    // A different account's hold, ended by logout.
+    sendIpc('login', idToken('u2'));
+    sendIpc('updateOnboardingHold', { hold: true, uid: 'u2', requestedAt: Date.now() });
+    sendIpc('logout');
+    expect(changes()).toEqual([true, false, true, false]);
+  });
+
+  test('an account that is never held reports nothing', () => {
+    sendIpc('updateOnboardingHold', { hold: false, uid: 'u1', requestedAt: Date.now() });
+    sendIpc('updateOnboardingHold', { uid: 'u1', requestedAt: Date.now() });
+    sendIpc('logout');
+    expect(holdChanges).not.toHaveBeenCalled();
   });
 
   test('a held account does not record; without the hold nothing changes', () => {
