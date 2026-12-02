@@ -1360,10 +1360,12 @@ function _pauseLastsToDayEnd(now = new Date()) {
   return isPaused() && pauseState.endTime.getTime() >= _nextDayEnd(now).getTime();
 }
 
-// Whether a time falls in the current logical day. Unknown times count as today.
+// Whether a time falls in the current logical day. A missing or unreadable time
+// does not: nothing is known to be about today.
 function _isInCurrentLogicalDay(time, now = new Date()) {
+  if (time === null || time === undefined) return false;
   const date = new Date(time);
-  if (time === null || time === undefined || Number.isNaN(date.getTime())) return true;
+  if (Number.isNaN(date.getTime())) return false;
   return _nextDayEnd(date).getTime() === _nextDayEnd(now).getTime();
 }
 

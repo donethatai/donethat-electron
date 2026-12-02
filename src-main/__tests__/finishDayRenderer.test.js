@@ -35,16 +35,20 @@ describe('Finish Day in the dashboard', () => {
   let elements;
   let sent;
   let drafts;
+  let saves;
   let banners;
 
   beforeEach(() => {
     sent = [];
     drafts = [];
+    saves = [];
     banners = [];
     elements = {
       generateSummaryBtn: fakeElement(),
       summaryOverlay: fakeElement(),
-      summaryCancelBtn: fakeElement()
+      summaryCancelBtn: fakeElement(),
+      summarySubmitBtn: fakeElement(),
+      summaryCommentInput: fakeElement()
     };
     elements.summaryOverlay.classes.add('hidden');
     global.window = {
@@ -58,10 +62,9 @@ describe('Finish Day in the dashboard', () => {
     };
     jest.isolateModules(() => {
       jest.doMock('firebase/functions', () => ({
-        httpsCallable: (_functions, name) => () => {
-          if (name !== 'generateRawSummary') return Promise.resolve({ data: {} });
-          return new Promise((resolve, reject) => drafts.push({ resolve, reject }));
-        }
+        httpsCallable: (_functions, name) => () => new Promise((resolve, reject) => {
+          (name === 'generateRawSummary' ? drafts : saves).push({ resolve, reject });
+        })
       }));
       jest.doMock('../../src/firebase.js', () => ({ functions: {} }));
       jest.doMock('../../src/analytics.js', () => ({ logAnalyticsEvent: () => {} }));
@@ -80,6 +83,40 @@ describe('Finish Day in the dashboard', () => {
   const click = () => elements.generateSummaryBtn.listeners.click.forEach((listener) => listener());
   const flush = () => new Promise((resolve) => setImmediate(resolve));
   const draft = { data: { summaryId: 's1', period: { start: 1, end: 2 }, summaryTasks: [{ taskId: 't1', title: 'Work', minutes: 30 }], projects: [] } };
+  const submit = () => elements.summarySubmitBtn.listeners.click.forEach((listener) => listener());
+  const submitted = () => sent.filter(([channel]) => channel === 'summarySubmitted').map(([, payload]) => payload);
+
+  test('a submit tells main which period the summary covered', async () => {
+    click();
+    drafts[0].resolve(draft);
+    await flush();
+    submit();
+    saves[0].resolve({ data: {} });
+    await flush();
+    expect(submitted()).toEqual([expect.objectContaining({ lastSummaryPeriodEnd: 2 })]);
+  });
+
+  test('a submit that completes after sign-out tells main nothing', async () => {
+    click();
+    drafts[0].resolve(draft);
+    await flush();
+    submit();
+    dashboard.resetSummaryState({ signedOut: true });
+    saves[0].resolve({ data: {} });
+    await flush();
+    expect(submitted()).toEqual([]);
+  });
+
+  test('a submit that fails after sign-out shows nothing', async () => {
+    click();
+    drafts[0].resolve(draft);
+    await flush();
+    submit();
+    dashboard.resetSummaryState({ signedOut: true });
+    saves[0].reject(new Error('offline'));
+    await flush();
+    expect(banners).toEqual([]);
+  });
 
   test('the click asks main for the review pause, and the draft opens the review', async () => {
     click();
