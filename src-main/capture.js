@@ -33,6 +33,7 @@ const audioCapture = require('./captureAudio');
 const windowsCapture = require('./captureWindows');
 const networksCapture = require('./captureNetworks');
 const { watchForPermissionReturn } = require('./permissionFocus');
+const { createCaptureNow } = require('./captureNow');
 
 // Variable to track the capture interval
 let screenshotInterval = null;
@@ -1727,11 +1728,33 @@ function getInputDataSettings() {
   return { ...inputDataSettings };
 }
 
+/**
+ * Runs one capture cycle now when recording is on, instead of waiting for the
+ * first-cycle delay. Never overlaps a running cycle; the regular interval then
+ * continues from now.
+ * @returns {{started: boolean, reason?: string}}
+ */
+const captureNow = createCaptureNow({
+  isCapturing,
+  isCycleInFlight: () => captureCycleInFlight,
+  runCycle: () => _runCaptureCycle().catch((error) => {
+    log.error('captureNow: Error during capture cycle:', error);
+  }),
+  cancelInitialDelay: () => {
+    if (initialCaptureDelayTimer) {
+      clearTimeout(initialCaptureDelayTimer);
+      initialCaptureDelayTimer = null;
+    }
+    scheduleRepeatingCaptureInterval();
+  }
+});
+
 module.exports = {
   captureAndSend,
   startCaptureInterval,
   stopCaptureInterval,
   isCapturing,
+  captureNow,
   getInputDataSettings,
   setCaptureInterval,
   initCapture,

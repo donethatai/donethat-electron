@@ -358,6 +358,15 @@ function isLocationFeatureEnabled() {
   return locationFeatureEnabled;
 }
 
+// What the web app's setup flow needs to describe the recording sources.
+function getCaptureSourceSettings() {
+  return {
+    inputData: { ...inputData },
+    managedLocks: { ...inputDataManagedLocks },
+    locationFeatureEnabled
+  };
+}
+
 function emitCaptureStateUpdated() {
   document.dispatchEvent(new CustomEvent('capture-state-updated'));
 }
@@ -655,6 +664,7 @@ function stopSettingsListener(resetManagedState = true) {
   notifyLocationFeatureState(false);
   applyManualPausePolicy(null);
   try { ipcRenderer.send('updateLocationFeatureEnabled', false); } catch (_) {}
+  try { ipcRenderer.send('updateOnboardingHold', { hold: false, uid: null, requestedAt: Date.now() }); } catch (_) {}
   try { ipcRenderer.send('apply-managed-app-settings', null); } catch (_) {}
   // Same reasoning as locationFeatureEnabled above: the holiday belongs to the
   // session that reported it. Left set, a previous user's vacation would keep
@@ -670,8 +680,10 @@ async function loadUserSettings() {
   if (!getAuth().currentUser) return;
 
   try {
+    const requestedAt = Date.now();
+    const requestedForUid = getAuth().currentUser?.uid || null;
     const result = await getUserSettingsFunction();
-    await updateSettingsUI(result.data);
+    await updateSettingsUI(result.data, { requestedAt, requestedForUid });
     return result;
 
   } catch (error) {
@@ -888,7 +900,7 @@ async function syncAppExclusionsFromSettings(settingsExclusions, managedConfig) 
   }
 }
 
-async function updateSettingsUI(settings) {
+async function updateSettingsUI(settings, { requestedAt = null, requestedForUid = null } = {}) {
   const nextManagedAppSettings = normalizeAppSettings(settings?.appSettings || null);
   managedAppSettings = nextManagedAppSettings;
   applyManualPausePolicy(nextManagedAppSettings.recording.manualPauseEnabled);
@@ -939,6 +951,19 @@ async function updateSettingsUI(settings) {
   locationFeatureEnabled = settings?.features?.location === true;
   ipcRenderer.send('updateLocationFeatureEnabled', locationFeatureEnabled);
   applyLocationFeatureVisibility();
+
+  // New accounts hold recording until setup is finished. Only an explicit true
+  // holds; main orders snapshots by `requestedAt` so one still in flight when
+  // the web app said "start recording" cannot hold it again.
+  // An answer for an account that has since signed out says nothing about the
+  // one signed in now.
+  if (!requestedForUid || requestedForUid === getAuth().currentUser?.uid) {
+    ipcRenderer.send('updateOnboardingHold', {
+      hold: settings?.onboarding?.holdRecording === true,
+      uid: requestedForUid,
+      requestedAt
+    });
+  }
 
   if (isWaylandLinuxSession()) {
     const wasEnabled = !!inputData.windows;
@@ -1743,6 +1768,7 @@ module.exports = {
   saveUserSettings,
   handleCaptureToggleIntent,
   isLocationFeatureEnabled,
+  getCaptureSourceSettings,
   applyLocationFeatureVisibility
 };
 

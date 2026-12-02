@@ -846,51 +846,75 @@ function initScreenCapturePermissionHandling(mainWindow, stateManager, checkAndA
   });
 
   // Test Linux screenshot command handler
-  ipcMain.handle('test-linux-screenshot-command', async (event, command) => {
-    try {
-      if (!command || typeof command !== 'string') {
-        throw new Error('Invalid command provided');
+  ipcMain.handle('test-linux-screenshot-command', async (event, command) => testLinuxScreenshotCommand(command));
+
+  // Setup flow (web app, "desktop:linux-screenshot-test"): tests the command
+  // capture actually uses, the saved one or the default. A pass is the same
+  // evidence the Linux permission probe looks for, so it also marks screen
+  // capture as working; a failure leaves the current state alone.
+  ipcMain.handle('linux-screenshot:test-saved', async () => {
+    if (process.platform !== 'linux') return { success: false, message: 'Only available on Linux' };
+    const command = await loadLinuxScreenshotCommand();
+    const result = await testLinuxScreenshotCommand(command);
+    if (result.success && !stateManager?.hasScreenCapturePermission()) {
+      stateManager?.updateScreenCapturePermission(true);
+      if (mainWindow) {
+        mainWindow.webContents.send('screenCapturePermission', {
+          hasPermission: true,
+          source: 'linux-screenshot-test'
+        });
       }
-
-      const fs = require('fs');
-      const os = require('os');
-      const path = require('path');
-
-      // Create a temporary file for testing
-      const tempDir = os.tmpdir();
-      const testPath = path.join(tempDir, `test-screenshot-${Date.now()}.png`);
-
-      try {
-        await runLinuxScreenshotCommand(command, testPath);
-        
-        // Check if the file was created and has content
-        if (fs.existsSync(testPath) && fs.statSync(testPath).size > 0) {
-          // Clean up the test file
-          fs.unlinkSync(testPath);
-          return { success: true, message: 'Command test successful' };
-        } else {
-          return { success: false, message: 'Command executed but no screenshot file was created' };
-        }
-      } catch (execError) {
-        // Clean up test file if it exists
-        try {
-          if (fs.existsSync(testPath)) {
-            fs.unlinkSync(testPath);
-          }
-        } catch (cleanupError) {
-          // Ignore cleanup errors
-        }
-        
-        return { 
-          success: false, 
-          message: `Command failed: ${execError.message}` 
-        };
-      }
-    } catch (error) {
-      log.error('Error testing Linux screenshot command:', error);
-      return { success: false, message: error.message };
+      if (checkAndAdjustRecording) checkAndAdjustRecording('linux-screenshot-test');
+      if (sendOverlayState) sendOverlayState();
     }
+    return result;
   });
+}
+
+async function testLinuxScreenshotCommand(command) {
+  try {
+    if (!command || typeof command !== 'string') {
+      throw new Error('Invalid command provided');
+    }
+
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+
+    // Create a temporary file for testing
+    const tempDir = os.tmpdir();
+    const testPath = path.join(tempDir, `test-screenshot-${Date.now()}.png`);
+
+    try {
+      await runLinuxScreenshotCommand(command, testPath);
+      
+      // Check if the file was created and has content
+      if (fs.existsSync(testPath) && fs.statSync(testPath).size > 0) {
+        // Clean up the test file
+        fs.unlinkSync(testPath);
+        return { success: true, message: 'Command test successful' };
+      } else {
+        return { success: false, message: 'Command executed but no screenshot file was created' };
+      }
+    } catch (execError) {
+      // Clean up test file if it exists
+      try {
+        if (fs.existsSync(testPath)) {
+          fs.unlinkSync(testPath);
+        }
+      } catch (cleanupError) {
+        // Ignore cleanup errors
+      }
+      
+      return { 
+        success: false, 
+        message: `Command failed: ${execError.message}` 
+      };
+    }
+  } catch (error) {
+    log.error('Error testing Linux screenshot command:', error);
+    return { success: false, message: error.message };
+  }
 }
 
 module.exports = {

@@ -13,6 +13,11 @@ const { initializePermissions } = require('./permissions.js');
 const { initializeAnalytics, trackPageView } = require('./analytics.js');
 const { initializeFeedback } = require('./feedback.js');
 const { routeLink } = require('./link-router.js');
+const {
+  isOnboardingBridgeChannel,
+  handleOnboardingBridgeMessage,
+  stopPushingSourcesState
+} = require('./onboarding-bridge.js');
 const { showBanner } = require('./notify.js');
 const {
   drainPendingPortalBridge,
@@ -908,6 +913,13 @@ function attachPortalViewListeners(view) {
     } else if (event.channel === 'desktop:open-setup') {
       const payload = event.args && event.args[0] || {};
       openSetupOverlay(payload.section);
+    } else if (isOnboardingBridgeChannel(event.channel)) {
+      // Replies only ever go to the page that asked, and never once it is gone.
+      const replyToView = (channel, payload) => {
+        if (!isActivePortalView()) return;
+        try { view.send(channel, payload); } catch (e) {}
+      };
+      await handleOnboardingBridgeMessage(event.channel, event.args, replyToView);
     } else if (event.channel === 'updateCaptureInterval') {
       const minutes = event.args && event.args[0];
       if (Number.isFinite(minutes)) {
@@ -994,6 +1006,7 @@ function destroyPortalView(reason) {
   console.info('[PortalLifecycle] destroy', reason || 'unknown');
   const view = portalView;
   portalView = null;
+  stopPushingSourcesState();
   portalDomReady = false;
   portalLoadRetries = 0;
   portalFreshAtMs = 0;

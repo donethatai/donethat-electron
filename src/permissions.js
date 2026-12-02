@@ -600,11 +600,34 @@ function updateLocationCheckbox(hasPermission, reason = null) {
   if (recheckBtn) recheckBtn.classList.toggle('hidden', !actionable);
 }
 
+// The Setup panel's toggle handlers, by source, so the web app's setup flow
+// ("desktop:sources-set") runs exactly what a click on the toggle runs.
+const captureToggles = {};
+
+function registerCaptureToggle(source, checkbox, onChange) {
+  captureToggles[source] = { checkbox, onChange };
+  checkbox.addEventListener('change', onChange);
+}
+
+/**
+ * Sets a recording source as if its Setup toggle were clicked: saves the
+ * setting, then raises the OS prompt or opens System Settings where the toggle
+ * does. Callers check organization locks first; the handler refuses them too.
+ * @returns {Promise<boolean>} whether the toggle ended up in the asked state
+ */
+async function setCaptureSource(source, enabled) {
+  const toggle = captureToggles[source];
+  if (!toggle) return false;
+  toggle.checkbox.checked = enabled;
+  await toggle.onChange();
+  return toggle.checkbox.checked === enabled;
+}
+
 function setupScreenCaptureCheckboxBehavior() {
   const checkbox = document.getElementById('screenCheckbox');
   if (!checkbox) return;
 
-  checkbox.addEventListener('change', async () => {
+  registerCaptureToggle('screen', checkbox, async () => {
     const enabled = !!checkbox.checked;
     const result = await handleCaptureToggleIntent('screen', enabled);
     if (result?.reverted) {
@@ -626,7 +649,7 @@ function setupWindowsCheckboxBehavior() {
   const checkbox = document.getElementById('windowsCheckbox');
   if (!checkbox) return;
 
-  checkbox.addEventListener('change', async () => {
+  registerCaptureToggle('windows', checkbox, async () => {
     if (isWaylandLinuxSession()) {
       checkbox.checked = false;
       updateWindowsCheckbox(false);
@@ -653,7 +676,7 @@ function setupAudioCheckboxBehavior() {
   const checkbox = document.getElementById('audioCheckbox');
   if (!checkbox) return;
 
-  checkbox.addEventListener('change', async () => {
+  registerCaptureToggle('audio', checkbox, async () => {
     const enabled = !!checkbox.checked;
     const result = await handleCaptureToggleIntent('audio', enabled);
     if (result?.reverted) {
@@ -677,7 +700,7 @@ function setupSystemAudioCheckboxBehavior() {
   const checkbox = document.getElementById('systemAudioCheckbox');
   if (!checkbox) return;
 
-  checkbox.addEventListener('change', async () => {
+  registerCaptureToggle('systemAudio', checkbox, async () => {
     const enabled = !!checkbox.checked;
     const result = await handleCaptureToggleIntent('systemAudio', enabled);
     if (result?.reverted) {
@@ -705,7 +728,7 @@ function setupLocationCheckboxBehavior() {
     if (macNote) macNote.classList.remove('hidden');
   }
 
-  checkbox.addEventListener('change', async () => {
+  registerCaptureToggle('location', checkbox, async () => {
     const enabled = !!checkbox.checked;
     const result = await handleCaptureToggleIntent('location', enabled);
     if (result?.reverted) {
@@ -871,6 +894,7 @@ function requestSystemAudioPermission(shouldOpenSettings = true) {
 
 module.exports = {
   initializePermissions,
+  setCaptureSource,
   requestMicrophonePermission,
   requestWindowsPermission
 };

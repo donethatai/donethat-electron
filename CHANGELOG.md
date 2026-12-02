@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Hold recording for new accounts until setup in the web app is finished (tray: "Finish setup to start recording"), let the web app's setup flow show and change recording sources, test the Linux screenshot command and start recording with an immediate capture. Accounts the server does not mark are never held.
 - Keep you signed in while you confirm your email: a new screen waits for the confirmation, continues by itself once it arrives, and lets you resend the email (once a minute) or switch accounts, instead of signing you out after every attempt. The email goes out by itself at most once a day, and not at all if you already confirmed.
 - Fix Finish Day leaving recording paused when the review ends without a submit (cancel, close, nothing to summarize, an error, or the app quitting or restarting mid-review): recording pauses while the summary is drafted and reviewed and stays paused only after you submit it.
 - Mention on the sign-in and sign-up screens that DoneThat emails setup tips and product updates, with unsubscribe at any time.

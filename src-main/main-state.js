@@ -6,6 +6,7 @@ const { default: Store } = require('electron-store');
 const linuxAutostart = require('./linuxAutostart');
 const { recordSignal } = require('./telemetry');
 const { canRestoreFinishDayPause } = require('./finishDayPause');
+const { createOnboardingHold } = require('./onboardingHold');
 
 // State variables
 let store = null;
@@ -26,6 +27,9 @@ let showWorkdayEndedNotification = true; // notifications.desktopWorkdayEnded fr
 let userHoliday = null; // Active holiday window, or null when none configured
 let userDayEndTime = null; // "HH:MM" day end from settings (org policy applied), or null when unset
 let lastSummaryTimestamp = null;
+// New accounts wait for setup before recording (see onboardingHold.js). Held
+// only in memory: until this run receives a settings snapshot it never holds.
+const onboardingHold = createOnboardingHold();
 
 // Mirrors resolveDayEndMinutes in the backend (functions/src/utils/logicalDay.ts),
 // so "pause for today" ends exactly when the server closes the day.
@@ -679,7 +683,9 @@ async function initState(options = {}) {
       stopStateValidation,
       resume,
       isSystemIdle,
-      clearSystemIdleFlags
+      clearSystemIdleFlags,
+      isOnboardingHoldActive,
+      releaseOnboardingHold
     };
   } catch (error) {
     log.error('Failed to initialize state:', error);
@@ -1561,6 +1567,22 @@ function setupIPCHandlers() {
     }
   });
   
+  // The renderer forwards `settings.onboarding.holdRecording` from every
+  // settings snapshot, with the account it belongs to and when it was asked for.
+  ipcMain.on('updateOnboardingHold', (_event, payload) => {
+    const wasHeld = onboardingHold.isActive();
+    const snapshot = payload && typeof payload === 'object' ? payload : {};
+    const held = onboardingHold.applySnapshot({
+      hold: snapshot.hold,
+      uid: snapshot.uid,
+      requestedAt: snapshot.requestedAt
+    });
+    if (wasHeld !== held) {
+      log.info(`[onboarding] recording hold ${held ? 'on' : 'off'}`);
+      if (checkAndAdjustRecording) checkAndAdjustRecording('onboarding-hold');
+    }
+  });
+
   ipcMain.on('logout', (event) => {
     resetSessionState();
     
@@ -2743,6 +2765,21 @@ function resetSessionState() {
   userStatus = 'active';
 
   managedAppSettings = normalizeManagedAppSettings(null);
+
+  // The hold belongs to the account that reported it.
+  onboardingHold.reset();
+}
+
+function isOnboardingHoldActive() {
+  return onboardingHold.isActive();
+}
+
+// "Start recording" from the web app's setup flow. Leaves pause state alone.
+function releaseOnboardingHold() {
+  const wasHeld = onboardingHold.isActive();
+  onboardingHold.release();
+  if (wasHeld) log.info('[onboarding] recording hold released locally');
+  return wasHeld;
 }
 
 /**
@@ -3126,6 +3163,8 @@ module.exports = {
   isSystemIdle,
   clearSystemIdleFlags,
   isManualPauseAllowed,
+  isOnboardingHoldActive,
+  releaseOnboardingHold,
   getClientTelemetryEnabled,
   getGeminiApiKey,
   getLocalProcessingState,

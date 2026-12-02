@@ -84,6 +84,7 @@ const {
   startCaptureInterval,
   stopCaptureInterval,
   isCapturing,
+  captureNow,
   setCaptureInterval,
   initCapture,
   getInputDataSettings
@@ -2844,8 +2845,13 @@ function getTrayStatus(isActuallyRecording) {
   const hasWindowsPermission = stateManager?.hasWindowsPermission() ?? false;
   const hasValidAccess = stateManager?.hasValidAccess() ?? false;
   const isSystemIdle = stateManager?.isSystemIdle() ?? false;
+  const isOnboardingHold = stateManager?.isOnboardingHoldActive?.() === true;
 
   if (isActuallyRecording && !isSystemIdle) return { recording: true, label: 'Recording' };
+  // A new account before setup is finished. A pause the user set meanwhile still reads as Paused.
+  if (isOnboardingHold && loggedIn && hasValidAccess && !isPaused) {
+    return { recording: false, label: 'Finish setup to start recording' };
+  }
   // Screen locked or system suspended (but still recording in background)
   if (isSystemIdle && loggedIn && hasValidAccess) return { recording: false, label: 'System Idle' };
   if (!hasScreenPermission) return { recording: false, label: 'No Screen Capture Permission' };
@@ -3196,7 +3202,9 @@ function checkAndAdjustRecording(source = 'unknown') {
     const hasValidAccess = stateManager?.hasValidAccess();
     const isPaused = stateManager?.isPaused();
     const isSystemIdle = stateManager?.isSystemIdle() ?? false;
-    const shouldBeRecording = isAuthenticated && hasPermission && hasValidAccess && !isPaused && !isSystemIdle;
+    // Only an explicit `holdRecording: true` from this account's settings holds.
+    const isOnboardingHold = stateManager?.isOnboardingHoldActive?.() === true;
+    const shouldBeRecording = isAuthenticated && hasPermission && hasValidAccess && !isPaused && !isSystemIdle && !isOnboardingHold;
     const now = Date.now()
     const sincePrevMs = lastRecordingAdjustAt > 0 ? (now - lastRecordingAdjustAt) : -1
     lastRecordingAdjustAt = now
@@ -3249,6 +3257,51 @@ function checkAndAdjustRecording(source = 'unknown') {
   // Notify overlay about state for icon updates
   sendOverlayState();
 }
+
+// Setup flow in the web app finished ("desktop:start-recording", relayed by
+// the host renderer). Releases the onboarding hold for this run, starts
+// recording if everything else allows it and captures once right away. Pause,
+// permissions and access are never changed here; when one of them blocks
+// recording the reply says which.
+function getRecordingBlocker() {
+  if (!stateManager?.isAuthenticated()) return 'not-logged-in';
+  if (!stateManager.hasValidAccess()) return 'account-inactive';
+  if (stateManager.isPaused()) return 'paused';
+  if (!stateManager.hasScreenCapturePermission()) return 'screen-permission-missing';
+  if (stateManager.isSystemIdle()) return 'system-idle';
+  if (stateManager.isOnboardingHoldActive?.() === true) return 'onboarding-hold';
+  return null;
+}
+
+ipcMain.handle('onboarding:start-recording', () => {
+  if (!stateManager) return { ok: false, reason: 'not-ready' };
+  stateManager.releaseOnboardingHold();
+  checkAndAdjustRecording('onboarding-start');
+
+  const blocker = getRecordingBlocker();
+  if (blocker) return { ok: false, reason: blocker };
+  if (!isCapturing()) return { ok: false, reason: 'not-recording' };
+
+  const capture = captureNow();
+  return { ok: true, captureStarted: capture.started === true };
+});
+
+// Passive OS permission reads for the setup flow's recording sources. Neither
+// call raises a prompt; both only refine "not granted" into not-determined,
+// denied or restricted.
+ipcMain.handle('onboarding:os-permission-status', () => {
+  const status = { screen: null, microphone: null };
+  if (process.platform === 'darwin') {
+    status.screen = getMacScreenAccessStatus();
+  }
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    try {
+      const { systemPreferences } = require('electron');
+      status.microphone = systemPreferences.getMediaAccessStatus('microphone');
+    } catch (_) {}
+  }
+  return status;
+});
 
 // Add IPC handler for resume action
 ipcMain.on('resumeRecording', (event) => {
@@ -3885,6 +3938,15 @@ function startRecording() {
     return;
   }
 
+  // Resume clicked while setup is unfinished: the user's resume still ends
+  // their pause, but nothing is captured until the hold is released.
+  if (stateManager?.isOnboardingHoldActive?.() === true) {
+    if (stateManager.isPaused()) stateManager.recordingStarted(mainWindow);
+    checkAndAdjustRecording('resume-during-onboarding-hold');
+    try { mainWindow?.webContents.send('pauseStateChanged', true, { cause: 'onboarding-hold' }); } catch (_) {}
+    return;
+  }
+
   startCaptureInterval(); // Call without token
 
   stateManager?.recordingStarted(mainWindow);
@@ -3923,6 +3985,7 @@ function stopRecording() {
       const isSystemIdle = stateManager?.isSystemIdle() ?? false;
       if (isSystemIdle) cause = 'system-idle';
       else if (stateManager?.isPaused && stateManager.isPaused()) cause = 'paused-state';
+      else if (stateManager?.isOnboardingHoldActive?.() === true) cause = 'onboarding-hold';
     } catch (e) {}
     try { mainWindow.webContents.send('pauseStateChanged', true, { cause }); } catch (e) {}
     mainWindow.webContents.send('analytics-event', { 
