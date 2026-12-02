@@ -151,6 +151,72 @@ describe('Finish Day in the dashboard', () => {
     expect(restores()).toHaveLength(1);
   });
 
+  const reviewControls = () => ({
+    submit: elements.summarySubmitBtn.disabled,
+    cancel: elements.summaryCancelBtn.disabled,
+    close: elements.summaryCloseBtn.disabled
+  });
+  const ENABLED = { submit: false, cancel: false, close: false };
+  const DISABLED = { submit: true, cancel: true, close: true };
+
+  async function openReview(index) {
+    click();
+    drafts[index].resolve(draft);
+    await flush();
+  }
+
+  test('Submit only saves once while a save is in flight', async () => {
+    await submitting();
+    submit();
+    expect(saves).toHaveLength(1);
+    expect(reviewControls()).toEqual(DISABLED);
+  });
+
+  test('sign-out during a submit gives the controls back at once', async () => {
+    await submitting();
+    dashboard.resetSummaryState({ signedOut: true });
+    expect(reviewControls()).toEqual(ENABLED);
+    expect(elements.summarySubmitBtn.textContent).toBe('Submit');
+    expect(elements.generateSummaryBtn.disabled).toBe(false);
+  });
+
+  test.each([
+    ['succeeds', (save) => save.resolve({ data: {} })],
+    ['fails', (save) => save.reject(new Error('offline'))]
+  ])('an old submit that %s after sign-out leaves the next run\'s review alone', async (_label, settle) => {
+    await submitting();
+    dashboard.resetSummaryState({ signedOut: true });
+
+    // Signed in again, a new review is open and being submitted.
+    await openReview(1);
+    expect(reviewControls()).toEqual(ENABLED);
+    submit();
+    expect(reviewControls()).toEqual(DISABLED);
+
+    settle(saves[0]);
+    await flush();
+    expect(reviewControls()).toEqual(DISABLED);
+    expect(submitted()).toEqual([]);
+    expect(banners).toEqual([]);
+
+    saves[1].resolve({ data: {} });
+    await flush();
+    expect(submitted()).toHaveLength(1);
+    expect(reviewControls()).toEqual(ENABLED);
+  });
+
+  test('an old submit that settles after sign-out leaves an open, idle review alone', async () => {
+    await submitting();
+    dashboard.resetSummaryState({ signedOut: true });
+    await openReview(1);
+    saves[0].reject(new Error('offline'));
+    await flush();
+    expect(reviewControls()).toEqual(ENABLED);
+    expect(elements.summaryOverlay.classes.has('hidden')).toBe(false);
+    elements.summaryCancelBtn.listeners.click.forEach((listener) => listener());
+    expect(restores()).toHaveLength(1);
+  });
+
   test('a submit that completes after sign-out tells main nothing', async () => {
     click();
     drafts[0].resolve(draft);
