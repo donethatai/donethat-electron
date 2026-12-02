@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- Hold recording for new accounts until setup in the web app is finished (tray: "Finish setup to start recording"; the top bar hides Pause, Finish Day and Ask Don meanwhile), let the web app's setup flow show and change recording sources, test the Linux screenshot command and start recording with an immediate capture. The hold ends when setup is finished, by itself when the setup window closes, and on sign-out; accounts the server does not mark are never held.
+- Shorter text on the email confirmation screen; no email notice under the sign-in terms.
+- Hold recording for new accounts until setup in the web app is finished (tray: "Finish setup to record"; the top bar hides Pause, Finish Day and Ask Don meanwhile), let the web app's setup flow show and change recording sources, test the Linux screenshot command and start recording with an immediate capture. The hold ends when setup is finished, by itself when the setup window closes, and on sign-out; accounts the server does not mark are never held.
 - Keep you signed in while you confirm your email: a new screen waits for the confirmation, continues by itself once it arrives, and lets you resend the email (once a minute) or switch accounts, instead of signing you out after every attempt. The email goes out by itself at most once a day, and not at all if you already confirmed.
 - Fix Finish Day leaving recording paused when the review ends without a submit (cancel, close, nothing to summarize, an error): recording pauses while the summary is drafted and reviewed and stays paused after you submit it. If the app quits, crashes or restarts mid-review, recording stays paused for the rest of the day.
-- Mention on the sign-in and sign-up screens that DoneThat emails setup tips and product updates, with unsubscribe at any time.
 - Add an option to turn off the "Workday Ended" notification (notifications.desktopWorkdayEnded in settings; on by default).
 - Default work days and hours to every day, all day, matching the backend, so recording no longer pauses on the old Mon-Fri 9-5 default before settings load.
 - Block email sign-up while a Google sign-in is still open in the browser, which could create two accounts for the same email; show a clear message when an email already has an account.
