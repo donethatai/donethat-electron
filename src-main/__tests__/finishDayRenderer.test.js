@@ -47,6 +47,7 @@ describe('Finish Day in the dashboard', () => {
       generateSummaryBtn: fakeElement(),
       summaryOverlay: fakeElement(),
       summaryCancelBtn: fakeElement(),
+      summaryCloseBtn: fakeElement(),
       summarySubmitBtn: fakeElement(),
       summaryCommentInput: fakeElement()
     };
@@ -94,6 +95,60 @@ describe('Finish Day in the dashboard', () => {
     saves[0].resolve({ data: {} });
     await flush();
     expect(submitted()).toEqual([expect.objectContaining({ lastSummaryPeriodEnd: 2 })]);
+  });
+
+  const restores = () => sent.filter(([channel]) => channel === 'finishDay:restorePause');
+
+  async function submitting() {
+    click();
+    drafts[0].resolve(draft);
+    await flush();
+    submit();
+    sent.length = 0;
+  }
+
+  test.each(['summaryCancelBtn', 'summaryCloseBtn'])('%s does nothing while a submit is saved', async (button) => {
+    await submitting();
+    expect(elements[button].disabled).toBe(true);
+    elements[button].listeners.click.forEach((listener) => listener());
+    expect(restores()).toEqual([]);
+    expect(elements.summaryOverlay.classes.has('hidden')).toBe(false);
+
+    saves[0].resolve({ data: {} });
+    await flush();
+    expect(submitted()).toEqual([expect.objectContaining({ lastSummaryPeriodEnd: 2 })]);
+    expect(elements[button].disabled).toBe(false);
+  });
+
+  test('Setup opening during a submit leaves the run to the submit', async () => {
+    await submitting();
+    dashboard.resetSummaryState();
+    expect(restores()).toEqual([]);
+
+    saves[0].resolve({ data: {} });
+    await flush();
+    expect(submitted()).toEqual([expect.objectContaining({ lastSummaryPeriodEnd: 2 })]);
+    expect(elements.generateSummaryBtn.disabled).toBe(false);
+  });
+
+  test('Setup opening during a submit that then fails undoes the pause', async () => {
+    await submitting();
+    dashboard.resetSummaryState();
+    saves[0].reject(new Error('offline'));
+    await flush();
+    expect(restores()).toHaveLength(1);
+    expect(submitted()).toEqual([]);
+    expect(banners).toHaveLength(1);
+    expect(elements.generateSummaryBtn.disabled).toBe(false);
+  });
+
+  test('a failed submit with the review still open can be cancelled', async () => {
+    await submitting();
+    saves[0].reject(new Error('offline'));
+    await flush();
+    expect(restores()).toEqual([]);
+    elements.summaryCancelBtn.listeners.click.forEach((listener) => listener());
+    expect(restores()).toHaveLength(1);
   });
 
   test('a submit that completes after sign-out tells main nothing', async () => {
