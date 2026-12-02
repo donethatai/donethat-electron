@@ -7,7 +7,7 @@ const ipcRenderer = window.electronAPI;
 const { auth } = require('./firebase.js');
 
 const { initializeSettings, loadUserSettings, isLocationFeatureEnabled } = require('./settings.js');
-const { initializeAuth, prefetchGoogleSignInUrl } = require('./auth.js');
+const { initializeAuth, prefetchGoogleSignInUrl, isAwaitingEmailVerification } = require('./auth.js');
 const { initializeDashboard, resetSummaryState } = require('./dashboard.js');
 const { initializePermissions } = require('./permissions.js');
 const { initializeAnalytics, trackPageView } = require('./analytics.js');
@@ -1400,7 +1400,8 @@ function recoverPortalView(reason, options = {}) {
 setTimeout(() => {
   // Use the secure preload bridge instead of requiring electron in the renderer
   try {
-    ipcRenderer.send('initialAuthCheck', !!auth.currentUser);
+    // An unconfirmed email is not signed in yet: show the window so the user sees the confirm screen.
+    ipcRenderer.send('initialAuthCheck', !!auth.currentUser?.emailVerified);
   } catch (_) {}
   // Windows needed 3s, 1s was enough for mac
 }, 3000);
@@ -1408,6 +1409,7 @@ setTimeout(() => {
 // Get references to views and elements
 const signInView = document.getElementById("signInView");
 const mfaChallengeView = document.getElementById("mfaChallengeView");
+const verifyEmailView = document.getElementById("verifyEmailView");
 const signUpView = document.getElementById("signUpView");
 const resetView = document.getElementById("resetView");
 const dashboardView = document.getElementById("dashboardView");
@@ -1480,6 +1482,12 @@ function navigateToView(viewName) {
     viewName = 'signin';
   }
 
+  // Signed in with an email that is not confirmed yet: that screen stands in
+  // for sign-in until the email is confirmed or the user signs out.
+  if (viewName === 'signin' && isAwaitingEmailVerification()) {
+    viewName = 'verify-email';
+  }
+
   // Show the requested view
   let viewToShow;
   switch (viewName) {
@@ -1491,6 +1499,10 @@ function navigateToView(viewName) {
       break;
     case 'mfa':
       viewToShow = mfaChallengeView;
+      break;
+    case 'verify-email':
+      viewToShow = isAwaitingEmailVerification() ? verifyEmailView : signInView;
+      if (viewToShow === signInView) viewName = 'signin';
       break;
     case 'signup':
       viewToShow = signUpView;
@@ -1520,7 +1532,7 @@ function navigateToView(viewName) {
   viewToShow.classList.remove('hidden');
 
   const appTopbar = document.getElementById('appTopbar');
-  const isAuthScreen = (viewName === 'signin' || viewName === 'signup' || viewName === 'reset' || viewName === 'mfa');
+  const isAuthScreen = (viewName === 'signin' || viewName === 'signup' || viewName === 'reset' || viewName === 'mfa' || viewName === 'verify-email');
   if (appTopbar) {
     const shouldHideTopbar = isAuthScreen;
     if (shouldHideTopbar) appTopbar.classList.add('hidden');
@@ -1550,6 +1562,9 @@ function navigateToView(viewName) {
 }
 
 async function loadUserSettingsCallback() {
+  // The settings listener also fires for a user who has not confirmed their
+  // email; they are not signed in to the app yet, so leave them where they are.
+  if (isAwaitingEmailVerification()) return;
   // Keep spinner visible during the entire process - no need to call showBlockingSpinner() again
   try {
     const result = await loadUserSettings();
@@ -2178,7 +2193,7 @@ function hideBlockingSpinner() {
 function updateTopbarVisibility() {
   const appTopbar = document.getElementById('appTopbar');
   const currentView = getCurrentView();
-  const isAuthScreen = (currentView === 'signin' || currentView === 'signup' || currentView === 'reset' || currentView === 'mfa');
+  const isAuthScreen = (currentView === 'signin' || currentView === 'signup' || currentView === 'reset' || currentView === 'mfa' || currentView === 'verify-email');
   
   if (appTopbar) {
     const shouldHideTopbar = isAuthScreen;
