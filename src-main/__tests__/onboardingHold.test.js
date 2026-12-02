@@ -157,6 +157,15 @@ describe('onboarding hold decision', () => {
     expect(hold.isActive()).toBe(false);
   });
 
+  test('a sign-out snapshot with no account does not stop the next account\'s stored hold', () => {
+    const hold = createOnboardingHold({ now: () => 100 });
+    hold.reset();
+    hold.applySnapshot({ hold: false, uid: null, requestedAt: 50 });
+    hold.setAccount('b', { until: 10_000 });
+    expect(hold.isActive()).toBe(true);
+    expect(hold.expiresAt()).toBe(10_000);
+  });
+
   test('one immediate capture per account session', () => {
     const hold = createOnboardingHold();
     hold.setAccount('a');
@@ -572,6 +581,16 @@ describe('onboarding hold across launches', () => {
     sendIpc('token-refreshed', idToken('u1'));
     sendIpc('updateOnboardingHold', { hold: true, uid: 'u1', requestedAt: Date.now() });
     expect(state.isOnboardingHoldActive()).toBe(false);
+  });
+
+  test('the renderer\'s sign-out snapshot before login does not drop a stored hold', async () => {
+    await launch();
+    const until = Date.now() + 3600 * 1000;
+    mocks.mockStore.store.onboardingHold = { uid: 'b', until };
+    sendIpc('updateOnboardingHold', { hold: false, uid: null, requestedAt: Date.now() });
+    sendIpc('login', idToken('b'));
+    expect(state.isOnboardingHoldActive()).toBe(true);
+    expect(mocks.mockStore.store.onboardingHold).toEqual({ uid: 'b', until });
   });
 
   test('the per-account map from earlier builds is ignored and removed', async () => {

@@ -102,6 +102,11 @@ function createOnboardingHold({ now = Date.now } = {}) {
     const requestedAt = snapshot && Number.isFinite(snapshot.requestedAt) ? snapshot.requestedAt : null;
     const until = normalizeUntil(snapshot && snapshot.until);
 
+    // Without an account on either side (the renderer's reset on sign-out, or
+    // before anyone signed in) a snapshot says nothing about whoever signs in
+    // next, so it must not stop their stored hold from applying.
+    if (!uid && !accountUid) return isActive();
+
     if (uid && accountUid && uid !== accountUid) {
       // Main already knows who is signed in: this answer is the previous account's.
       if (accountFromToken) return isActive();
