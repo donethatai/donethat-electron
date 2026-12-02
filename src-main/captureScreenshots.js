@@ -5,6 +5,7 @@ const log = require('electron-log')
 const { default: Store } = require('electron-store')
 const { getScreenSources } = require('./screenCaptureSemaphore')
 const { recordPermissionCheck, recordSignal } = require('./telemetry')
+const { categorizeScreenshotTestError, createScreenshotTestGate } = require('./linuxScreenshotTest')
 
 // Store Linux screenshot command
 let linuxScreenshotCommand = null
@@ -109,7 +110,9 @@ function runCommandToExit(command, outputPath, caller) {
 
     callerTimer = setTimeout(() => {
       callerGaveUp = true
-      caller.reject(new Error(`Screenshot command timed out after ${LINUX_SCREENSHOT_TIMEOUT_MS}ms`))
+      const timeoutError = new Error(`Screenshot command timed out after ${LINUX_SCREENSHOT_TIMEOUT_MS}ms`)
+      timeoutError.timedOut = true
+      caller.reject(timeoutError)
     }, LINUX_SCREENSHOT_TIMEOUT_MS)
     killTimer = setTimeout(() => {
       log.warn(`Screenshot command still running after ${LINUX_SCREENSHOT_KILL_AFTER_MS}ms; killing its process group`)
@@ -118,7 +121,13 @@ function runCommandToExit(command, outputPath, caller) {
 
     child.once('error', finish)
     child.once('exit', (code, signal) => {
-      finish(code === 0 ? null : new Error(`Screenshot command exited with ${signal || `code ${code}`}`))
+      if (code === 0) {
+        finish(null)
+        return
+      }
+      const exitError = new Error(`Screenshot command exited with ${signal || `code ${code}`}`)
+      exitError.exitCode = code
+      finish(exitError)
     })
   })
 }
@@ -163,6 +172,10 @@ function sleep(ms) {
 
 let screenPermissionFocusListener = null
 const PENDING_PERMISSION_POST_RESTART_FOCUS_KEY = 'pendingPermissionPostRestartFocus'
+// macOS reads Screen Recording as "denied" both when refused and when never
+// asked. Set once this machine has run the check that raises the system prompt,
+// so the setup flow can tell "not asked yet" from "refused".
+const MAC_SCREEN_PERMISSION_ASKED_KEY = 'macScreenPermissionAsked'
 const DEFAULT_LINUX_SCREENSHOT_COMMAND = `bash -c 'getOriginalAnimationSetting=$(gsettings get org.gnome.desktop.interface enable-animations); getOriginalSoundSetting=$(gsettings get org.gnome.desktop.sound event-sounds); gsettings set org.gnome.desktop.interface enable-animations false; gsettings set org.gnome.desktop.sound event-sounds false; gnome-screenshot -f "%s"; gsettings set org.gnome.desktop.interface enable-animations $getOriginalAnimationSetting; gsettings set org.gnome.desktop.sound event-sounds $getOriginalSoundSetting'`
 
 ///// UTILITIES /////
@@ -218,6 +231,27 @@ function filterValidScreenshotEntries(entries, source = 'unknown') {
     log.warn(`Dropped ${entries.length - valid.length} invalid screenshot entr${entries.length - valid.length === 1 ? 'y' : 'ies'} from ${source}`)
   }
   return valid.map((entry) => createScreenshotEntry(entry.imageDataUrl, entry.displayId, entry.merged))
+}
+
+function markMacScreenPermissionAsked() {
+  if (process.platform !== 'darwin') return
+  try {
+    const store = new Store({ name: 'donethat-config' })
+    if (store.get(MAC_SCREEN_PERMISSION_ASKED_KEY) === true) return
+    store.set(MAC_SCREEN_PERMISSION_ASKED_KEY, true)
+  } catch (error) {
+    log.warn('Failed to persist screen permission asked marker:', error?.message || error)
+  }
+}
+
+function wasMacScreenPermissionAsked() {
+  if (process.platform !== 'darwin') return false
+  try {
+    const store = new Store({ name: 'donethat-config' })
+    return store.get(MAC_SCREEN_PERMISSION_ASKED_KEY) === true
+  } catch (_) {
+    return false
+  }
 }
 
 function markPermissionFocusOnNextLaunch(reason = 'screen-permission') {
@@ -423,6 +457,7 @@ async function checkScreenCapturePermission(source = 'unknown', probeOptions = {
       }
       // 'not-determined', 'unknown', null, or an interactive check of 'denied'
       // → fall through to the active probe.
+      if (probeOptions.interactive) markMacScreenPermissionAsked()
     }
 
     return await probeDesktopCapturerScreenPermission(source, probeOptions)
@@ -745,6 +780,9 @@ async function processScreenshotForUpload(dataUrl, context = null) {
   }
 }
 
+// Set up by initScreenCapturePermissionHandling (needs its state manager).
+let testSavedLinuxScreenshotCommand = async () => ({ success: false, error: 'failed' })
+
 // Initialize screen capture permission handling
 function initScreenCapturePermissionHandling(mainWindow, stateManager, checkAndAdjustRecording, sendOverlayState) {
   ipcMain.on('requestScreenCapturePermission', async (_event, shouldOpenSettings = true) => {
@@ -846,51 +884,87 @@ function initScreenCapturePermissionHandling(mainWindow, stateManager, checkAndA
   });
 
   // Test Linux screenshot command handler
-  ipcMain.handle('test-linux-screenshot-command', async (event, command) => {
-    try {
-      if (!command || typeof command !== 'string') {
-        throw new Error('Invalid command provided');
+  ipcMain.handle('test-linux-screenshot-command', async (event, command) => testLinuxScreenshotCommand(command));
+
+  // Setup flow (web app, "desktop:linux-screenshot-test"): tests the command
+  // capture actually uses, the saved one or the default. A pass is the same
+  // evidence the Linux permission probe looks for, so it also marks screen
+  // capture as working; a failure leaves the current state alone. The page only
+  // gets a category (linuxScreenshotTest.js); the detail is logged here.
+  ipcMain.handle('linux-screenshot:test-saved', async () => {
+    if (process.platform !== 'linux') return { success: false, error: 'not-linux' };
+    return testSavedLinuxScreenshotCommand();
+  });
+
+  testSavedLinuxScreenshotCommand = createScreenshotTestGate({
+    run: async () => {
+      const command = await loadLinuxScreenshotCommand();
+      const result = await testLinuxScreenshotCommand(command);
+      if (!result.success) {
+        log.warn('[onboarding] Linux screenshot test failed:', result.message);
+        return { success: false, error: result.reason || 'failed' };
       }
-
-      const fs = require('fs');
-      const os = require('os');
-      const path = require('path');
-
-      // Create a temporary file for testing
-      const tempDir = os.tmpdir();
-      const testPath = path.join(tempDir, `test-screenshot-${Date.now()}.png`);
-
-      try {
-        await runLinuxScreenshotCommand(command, testPath);
-        
-        // Check if the file was created and has content
-        if (fs.existsSync(testPath) && fs.statSync(testPath).size > 0) {
-          // Clean up the test file
-          fs.unlinkSync(testPath);
-          return { success: true, message: 'Command test successful' };
-        } else {
-          return { success: false, message: 'Command executed but no screenshot file was created' };
+      if (!stateManager?.hasScreenCapturePermission()) {
+        stateManager?.updateScreenCapturePermission(true);
+        if (mainWindow) {
+          mainWindow.webContents.send('screenCapturePermission', {
+            hasPermission: true,
+            source: 'linux-screenshot-test'
+          });
         }
-      } catch (execError) {
-        // Clean up test file if it exists
-        try {
-          if (fs.existsSync(testPath)) {
-            fs.unlinkSync(testPath);
-          }
-        } catch (cleanupError) {
-          // Ignore cleanup errors
-        }
-        
-        return { 
-          success: false, 
-          message: `Command failed: ${execError.message}` 
-        };
+        if (checkAndAdjustRecording) checkAndAdjustRecording('linux-screenshot-test');
+        if (sendOverlayState) sendOverlayState();
       }
-    } catch (error) {
-      log.error('Error testing Linux screenshot command:', error);
-      return { success: false, message: error.message };
+      return { success: true };
     }
   });
+}
+
+async function testLinuxScreenshotCommand(command) {
+  try {
+    if (!command || typeof command !== 'string') {
+      throw new Error('Invalid command provided');
+    }
+
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+
+    // Create a temporary file for testing
+    const tempDir = os.tmpdir();
+    const testPath = path.join(tempDir, `test-screenshot-${Date.now()}.png`);
+
+    try {
+      await runLinuxScreenshotCommand(command, testPath);
+      
+      // Check if the file was created and has content
+      if (fs.existsSync(testPath) && fs.statSync(testPath).size > 0) {
+        // Clean up the test file
+        fs.unlinkSync(testPath);
+        return { success: true, message: 'Command test successful' };
+      } else {
+        return { success: false, reason: 'no-screenshot', message: 'Command executed but no screenshot file was created' };
+      }
+    } catch (execError) {
+      // Clean up test file if it exists
+      try {
+        if (fs.existsSync(testPath)) {
+          fs.unlinkSync(testPath);
+        }
+      } catch (cleanupError) {
+        // Ignore cleanup errors
+      }
+      
+      return { 
+        success: false, 
+        reason: categorizeScreenshotTestError(execError),
+        message: `Command failed: ${execError.message}` 
+      };
+    }
+  } catch (error) {
+    log.error('Error testing Linux screenshot command:', error);
+    return { success: false, reason: 'failed', message: error.message };
+  }
 }
 
 module.exports = {
@@ -898,6 +972,7 @@ module.exports = {
   captureScreenshotDetailed,
   checkScreenCapturePermission,
   getMacScreenAccessStatus,
+  wasMacScreenPermissionAsked,
   getPreviousScreenshots,
   saveCurrentScreenshot,
   scaleScreenshotToPreviousSize,

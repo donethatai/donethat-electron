@@ -13,6 +13,11 @@ const { initializePermissions } = require('./permissions.js');
 const { initializeAnalytics, trackPageView } = require('./analytics.js');
 const { initializeFeedback } = require('./feedback.js');
 const { routeLink } = require('./link-router.js');
+const {
+  isOnboardingBridgeChannel,
+  handleOnboardingBridgeMessage,
+  stopPushingSourcesState
+} = require('./onboarding-bridge.js');
 const { showBanner } = require('./notify.js');
 const {
   drainPendingPortalBridge,
@@ -908,6 +913,16 @@ function attachPortalViewListeners(view) {
     } else if (event.channel === 'desktop:open-setup') {
       const payload = event.args && event.args[0] || {};
       openSetupOverlay(payload.section);
+    } else if (isOnboardingBridgeChannel(event.channel)) {
+      // Same check as the token paths: only the portal at its trusted origin.
+      if (!isTrustedPortalView(view)) return;
+      // Replies only ever go to the page that asked, and never once it is gone
+      // or has left the trusted origin.
+      const replyToView = (channel, payload) => {
+        if (!isActivePortalView() || !isTrustedPortalView(view)) return;
+        try { view.send(channel, payload); } catch (e) {}
+      };
+      await handleOnboardingBridgeMessage(event.channel, event.args, replyToView);
     } else if (event.channel === 'updateCaptureInterval') {
       const minutes = event.args && event.args[0];
       if (Number.isFinite(minutes)) {
@@ -994,6 +1009,7 @@ function destroyPortalView(reason) {
   console.info('[PortalLifecycle] destroy', reason || 'unknown');
   const view = portalView;
   portalView = null;
+  stopPushingSourcesState();
   portalDomReady = false;
   portalLoadRetries = 0;
   portalFreshAtMs = 0;
@@ -2096,6 +2112,45 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   ipcRenderer.on('pauseStateChanged', (isPaused) => {
     setRecordingIcon(isPaused);
+  });
+
+  // A new account finishing setup in the web app: nothing records yet, so the
+  // recording control, Finish Day and Ask Don are hidden until the hold ends
+  // (main sends every change). Anything but an explicit hold for a signed-in
+  // user shows them, so an account that is not held never loses them.
+  const recordingControl = recordingBtn?.closest('.recording-control') || null;
+  const finishDayBtn = document.getElementById('generateSummaryBtn');
+  const askDonBtn = document.getElementById('openChatBtn');
+  let onboardingHeld = false;
+  function setTopbarControlVisible(element, visible) {
+    if (element) element.style.display = visible ? '' : 'none';
+  }
+  function applyOnboardingHoldToTopbar() {
+    const visible = !(onboardingHeld === true && !!auth.currentUser);
+    if (!visible) toggleRecordingMenu(false);
+    const wasHidden = recordingControl?.style.display === 'none';
+    setTopbarControlVisible(recordingControl, visible);
+    setTopbarControlVisible(finishDayBtn, visible);
+    setTopbarControlVisible(askDonBtn, visible);
+    // Back from hidden: show the pause state as it is now.
+    if (wasHidden && visible) {
+      ipcRenderer.invoke('getInitialPauseState')
+        .then((isPaused) => setRecordingIcon(isPaused))
+        .catch(() => {});
+    }
+  }
+  ipcRenderer.on('onboarding:hold-state', (held) => {
+    onboardingHeld = held === true;
+    applyOnboardingHoldToTopbar();
+  });
+  ipcRenderer.invoke('onboarding:get-hold-state').then((held) => {
+    onboardingHeld = held === true;
+    applyOnboardingHoldToTopbar();
+  }).catch(() => {});
+  // Signing out or switching accounts ends any hold; main confirms, this does not wait.
+  onAuthStateChanged(auth, (user) => {
+    if (!user) onboardingHeld = false;
+    applyOnboardingHoldToTopbar();
   });
 
   document.addEventListener('manual-pause-policy-updated', () => {

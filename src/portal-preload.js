@@ -9,7 +9,13 @@ const ALLOWED_SEND_TO_HOST_CHANNELS = [
   // interval change the web app made was dropped before reaching the host.
   'updateCaptureInterval',
   // Light/dark preference from the portal's Settings > Appearance.
-  'theme:set'
+  'theme:set',
+  // Setup flow's recording sources step (capability "onboarding-sources"),
+  // handled in src/onboarding-bridge.js.
+  'desktop:sources-request',
+  'desktop:sources-set',
+  'desktop:linux-screenshot-test',
+  'desktop:start-recording'
 ];
 const TRUSTED_PORTAL_ORIGIN = 'https://app.donethat.ai';
 
@@ -23,7 +29,7 @@ const TRUSTED_PORTAL_ORIGIN = 'https://app.donethat.ai';
  * list a capability once the host actually implements it - the portal trusts
  * this list and will not feature-detect any further.
  */
-const HOST_CAPABILITIES = ['setup-overlay', 'masking-sync', 'theme-sync', 'local-llm-status'];
+const HOST_CAPABILITIES = ['setup-overlay', 'masking-sync', 'theme-sync', 'local-llm-status', 'onboarding-sources'];
 
 /**
  * Whether this machine has its own LLM configured, as a bare boolean.
@@ -88,6 +94,18 @@ ipcRenderer.on('desktop:local-llm-changed', async () => {
   const configured = await isLocalLlmConfigured();
   postDesktopMessage({ source: 'donethat-desktop', type: 'desktop:local-llm-changed', payload: { configured } });
 });
+
+// Host -> portal: replies to the setup flow's recording sources requests.
+const ONBOARDING_REPLY_CHANNELS = [
+  'desktop:sources-state',
+  'desktop:linux-screenshot-result',
+  'desktop:recording-started'
+];
+for (const channel of ONBOARDING_REPLY_CHANNELS) {
+  ipcRenderer.on(channel, (_event, payload) => {
+    postDesktopMessage({ source: 'donethat-desktop', type: channel, payload: payload || {} });
+  });
+}
 
 ipcRenderer.on('auth:reauth-result', (_event, payload) => {
   postDesktopMessage({ source: 'donethat-desktop', type: 'auth:reauth-result', payload: payload || {} });
