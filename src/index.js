@@ -1626,6 +1626,8 @@ async function loadUserSettingsCallback() {
       // Now hide spinner only after we've prepared everything for navigation
       navigateToView('signup-next');
     }
+    // Signed in now: a work tool sign-in that arrived while the session was restoring goes on.
+    releaseWorkToolGrantAwaitingSignIn();
     
     // Hide spinner after everything is complete, including view transition
     hideBlockingSpinner();
@@ -2325,10 +2327,31 @@ ipcRenderer.on('auth:calendar-linked', () => {
 });
 
 // A work tool sign-in the browser handed over (donethat://worktool): the portal confirms it as
-// the account signed in here, on the page it is showing.
+// the account signed in here, on the page it is showing. A link that launches the app arrives
+// before the saved session is restored, so it waits for sign-in to finish (as long as the grant
+// itself lives) instead of being dropped.
+const WORKTOOL_GRANT_HOLD_MS = 10 * 60 * 1000;
+let workToolGrantAwaitingSignIn = null;
+
+function releaseWorkToolGrantAwaitingSignIn() {
+  const held = workToolGrantAwaitingSignIn;
+  if (!held || !isAuthenticated()) return;
+  workToolGrantAwaitingSignIn = null;
+  if (Date.now() - held.at > WORKTOOL_GRANT_HOLD_MS) return;
+  deliverWorkToolGrant(held.payload);
+}
+
 ipcRenderer.on('auth:worktool-grant', (payload) => {
+  if (!payload || !payload.grant) return;
+  if (!isAuthenticated()) {
+    workToolGrantAwaitingSignIn = { payload, at: Date.now() };
+    return;
+  }
+  deliverWorkToolGrant(payload);
+});
+
+function deliverWorkToolGrant(payload) {
   try {
-    if (!payload || !payload.grant || !isAuthenticated()) return;
     if (getCurrentView() !== 'dashboard') navigateToView('dashboard');
     const view = ensurePortalActive('worktool-grant');
     if (view && portalDomReady && isTrustedPortalView(view)) {
@@ -2339,7 +2362,7 @@ ipcRenderer.on('auth:worktool-grant', (payload) => {
   } catch (e) {
     console.error('[PortalSync] Error handing over a work tool sign-in', e);
   }
-});
+}
 
 ipcRenderer.on('auth:custom-token-for-portal', (payload) => {
   try {
