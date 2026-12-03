@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix the main window disappearing on macOS whenever Don pops up with a message or closes.
 - Shorter text on the email confirmation screen; no email notice under the sign-in terms.
 - Hold recording for new accounts until setup in the web app is finished (tray: "Finish setup to record"; the top bar hides Pause, Finish Day and Ask Don meanwhile), let the web app's setup flow show and change recording sources, test the Linux screenshot command and start recording with an immediate capture. The hold ends when setup is finished, by itself when the setup window closes, and on sign-out; accounts the server does not mark are never held.
 - Keep you signed in while you confirm your email: a new screen waits for the confirmation, continues by itself once it arrives, and lets you resend the email (once a minute) or switch accounts, instead of signing you out after every attempt. The email goes out by itself at most once a day, and not at all if you already confirmed.

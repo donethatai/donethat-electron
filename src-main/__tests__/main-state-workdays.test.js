@@ -2301,10 +2301,9 @@ describe('Workday Ended notification setting', () => {
   }
 
   beforeEach(() => {
-    // Inside work hours on a workday, whatever the real clock says: outside
-    // them resume() leaves recording paused and the notification never fires.
+    // Inside work hours, so resume() leaves recording unpaused whatever the CI clock says.
     jest.useFakeTimers();
-    jest.setSystemTime(createTestDate(2, 12, 0));
+    jest.setSystemTime(createTestDate(2, 16, 0));
     setWorkdaysInStore([1, 2, 3, 4, 5]);
     setWorkhoursInStore('09:00', '17:00');
     mockStore.set('lastSummaryPeriodEnd', Date.now() - 4 * 60 * 60 * 1000);
@@ -2312,10 +2311,6 @@ describe('Workday Ended notification setting', () => {
     mainStateModule.loadWorkSettings();
     state.resume();
     mockMainWindow.webContents.send.mockClear();
-  });
-
-  afterEach(() => {
-    jest.useRealTimers();
   });
 
   test('shows the notification when the setting is unset', () => {

@@ -2682,7 +2682,7 @@ function hideOverlayWindow() {
   // in one breath (true -> show -> false); the revert now waits until hide, so
   // the panel stays all-workspaces for as long as it is visible.
   if (process.platform === 'darwin') {
-    try { overlayWindow.setVisibleOnAllWorkspaces(false) } catch (e) {}
+    try { overlayWindow.setVisibleOnAllWorkspaces(false, { skipTransformProcessType: true }) } catch (e) {}
   }
 }
 
@@ -3869,7 +3869,10 @@ function showOverlayOnCurrentSpace(opts = {}) {
       // First half of the Space workaround from 5a54fc6; hideOverlayWindow()
       // reverts it. Without this, show() pulls macOS back to the Space the panel
       // was last on instead of revealing it on the current one.
-      try { overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch (e) {}
+      // skipTransformProcessType: by default Electron flips the app to a UI
+      // element and back, which briefly hides every window and the Dock icon,
+      // so the main window vanished whenever Don popped up or closed.
+      try { overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true }); } catch (e) {}
       try { 
         if (noFocus) {
           overlayWindow.showInactive();
