@@ -620,9 +620,9 @@ function isCaptureToggleDisabled(source) {
 }
 
 /**
- * Sets a recording source as if its Setup toggle were clicked: saves the
- * setting, then raises the OS prompt or opens System Settings where the toggle
- * does. Callers check isCaptureToggleDisabled first; the handler refuses
+ * Sets a recording source as if its Setup toggle were clicked: raises the OS
+ * prompt or opens System Settings where the toggle does, then saves the
+ * setting. Callers check isCaptureToggleDisabled first; the handler refuses
  * organization locks too.
  * @returns {Promise<boolean>} whether the toggle ended up in the asked state
  */
@@ -640,6 +640,11 @@ function setupScreenCaptureCheckboxBehavior() {
 
   registerCaptureToggle('screen', checkbox, async () => {
     const enabled = !!checkbox.checked;
+    // Ask the system first: the save is a round trip to the server, and the
+    // prompt or System Settings should not wait for it.
+    if (enabled) {
+      requestScreenCapturePermission();
+    }
     const result = await handleCaptureToggleIntent('screen', enabled);
     if (result?.reverted) {
       checkbox.checked = !enabled;
@@ -648,9 +653,6 @@ function setupScreenCaptureCheckboxBehavior() {
       return;
     }
     updateScreenCaptureCheckbox(checkbox.dataset.permissionGranted === 'true');
-    if (enabled) {
-      requestScreenCapturePermission();
-    }
     emitCaptureStateUpdated();
   });
 
@@ -668,6 +670,9 @@ function setupWindowsCheckboxBehavior() {
       return;
     }
     const enabled = !!checkbox.checked;
+    if (enabled) {
+      requestWindowsPermission(true);
+    }
     const result = await handleCaptureToggleIntent('windows', enabled);
     if (result?.reverted) {
       checkbox.checked = !enabled;
@@ -676,9 +681,6 @@ function setupWindowsCheckboxBehavior() {
       return;
     }
     updateWindowsCheckbox(checkbox.dataset.permissionGranted === 'true');
-    if (enabled) {
-      requestWindowsPermission(true);
-    }
     emitCaptureStateUpdated();
   });
 }
@@ -689,6 +691,9 @@ function setupAudioCheckboxBehavior() {
 
   registerCaptureToggle('audio', checkbox, async () => {
     const enabled = !!checkbox.checked;
+    if (enabled) {
+      requestMicrophonePermission();
+    }
     const result = await handleCaptureToggleIntent('audio', enabled);
     if (result?.reverted) {
       checkbox.checked = !enabled;
@@ -700,9 +705,6 @@ function setupAudioCheckboxBehavior() {
     if (systemAudioCheckbox) {
       updateSystemAudioCheckbox(readPermissionDataset(systemAudioCheckbox));
     }
-    if (enabled) {
-      requestMicrophonePermission();
-    }
     emitCaptureStateUpdated();
   });
 }
@@ -713,6 +715,9 @@ function setupSystemAudioCheckboxBehavior() {
 
   registerCaptureToggle('systemAudio', checkbox, async () => {
     const enabled = !!checkbox.checked;
+    if (enabled) {
+      requestSystemAudioPermission(true);
+    }
     const result = await handleCaptureToggleIntent('systemAudio', enabled);
     if (result?.reverted) {
       checkbox.checked = !enabled;
@@ -721,9 +726,6 @@ function setupSystemAudioCheckboxBehavior() {
       return;
     }
     updateSystemAudioCheckbox(readPermissionDataset(checkbox));
-    if (enabled) {
-      requestSystemAudioPermission(true);
-    }
     emitCaptureStateUpdated();
   });
 }
@@ -741,6 +743,9 @@ function setupLocationCheckboxBehavior() {
 
   registerCaptureToggle('location', checkbox, async () => {
     const enabled = !!checkbox.checked;
+    if (enabled) {
+      requestLocationPermission();
+    }
     const result = await handleCaptureToggleIntent('location', enabled);
     if (result?.reverted) {
       checkbox.checked = !enabled;
@@ -750,9 +755,6 @@ function setupLocationCheckboxBehavior() {
     }
 
     updateLocationCheckbox(readPermissionDataset(checkbox), lastLocationReason);
-    if (enabled) {
-      requestLocationPermission();
-    }
     emitCaptureStateUpdated();
   });
 }
