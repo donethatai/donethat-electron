@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix captures being lost when an upload fails on a brief network dropout: the cycle is resent in the background for up to 30 minutes instead of leaving a gap, and the log now names the error (ETIMEDOUT, ECONNREFUSED...).
 - Use post-quantum key exchange (X25519MLKEM768) for the app's own uploads and API calls (screenshots, summaries, your own LLM), not just its windows, wherever the server supports it.
 - Fix the main window disappearing on macOS whenever Don pops up with a message or closes.
 - Shorter text on the email confirmation screen; no email notice under the sign-in terms.

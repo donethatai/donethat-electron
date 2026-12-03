@@ -14,6 +14,7 @@ const { isLocalProcessingAvailable, getLocalProvider, processDataLocally } = req
 const { applyAppExclusionsToDetailedScreenshots } = require('./appExclusionMasking');
 const { applyImageDiffBoundingBoxes } = require('./imageDiff');
 const { saveCaptureDump, appendCaptureDump } = require('./captureDump');
+const { createUploadRetryQueue, describeSendError } = require('./uploadRetry');
 const {
   beginCycle,
   endCycle,
@@ -1051,6 +1052,63 @@ function buildCloudPayload(screenshots, inputData, previousScreenshotData, clien
   return payload;
 }
 
+let fetchForTests = null;
+
+/**
+ * POSTs one capture payload to the cloud function. Never throws.
+ * @returns {Promise<{sent?: true, tokenExpired?: true, authError?: true, retryable?: boolean}>}
+ */
+async function postCloudPayload(payload, idToken) {
+  const fetch = fetchForTests || await import('node-fetch').then(module => module.default);
+  const headers = {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${idToken}`
+  };
+  const post = () => fetch(FIREBASE_CAPTURE_URL, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(120_000)
+  });
+
+  let response;
+  try {
+    try {
+      response = await post();
+    } catch (fetchError) {
+      if (fetchError.name !== 'TimeoutError' || !payload.audioCycle) throw fetchError;
+      log.warn('_sendToServer: Request timed out; retrying without audio payload...');
+      delete payload.audioCycle;
+      response = await post();
+    }
+  } catch (error) {
+    log.error('_sendToServer: Error during data sending:', describeSendError(error));
+    return { retryable: true };
+  }
+
+  if (response.ok) return { sent: true };
+
+  const errorData = await response.json().catch(() => ({}));
+  if (response.status === 401 && errorData.error === 'token_expired') {
+    return { tokenExpired: true };
+  }
+  log.error(`_sendToServer: Data upload failed with status ${response.status}`, errorData);
+  if (response.status === 401 || response.status === 403) {
+    return { authError: true };
+  }
+  return { retryable: response.status === 429 || response.status >= 500 };
+}
+
+const uploadRetryQueue = createUploadRetryQueue({
+  getIdToken: () => (getIdTokenFunction ? getIdTokenFunction() : null),
+  send: async (payload, idToken) => {
+    const outcome = await postCloudPayload(payload, idToken);
+    if (outcome.sent) return 'sent';
+    if (outcome.retryable || outcome.tokenExpired) return 'retry';
+    return 'drop';
+  }
+});
+
 /**
  * Captures all input data and sends it to Firebase
  * @param {string} idToken The Firebase ID token
@@ -1101,72 +1159,35 @@ async function _sendToServer(idToken, screenshots, inputData = {}, previousScree
         throw error;
       }
     } else {
-      const fetch = await import('node-fetch').then(module => module.default);
-      
       const payload = buildCloudPayload(screenshots, inputData, previousScreenshotData, clientTelemetry);
+      const outcome = await postCloudPayload(payload, idToken);
 
-      // Send data to Firebase
-      const headers = {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${idToken}`
-      };
-
-      let response;
-      try {
-        response = await fetch(FIREBASE_CAPTURE_URL, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(120_000)
-        });
-      } catch (fetchError) {
-        if (fetchError.name === 'TimeoutError' && payload.audioCycle) {
-          log.warn('_sendToServer: Request timed out; retrying without audio payload...');
-          delete payload.audioCycle;
-          response = await fetch(FIREBASE_CAPTURE_URL, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(120_000)
-          });
-        } else {
-          throw fetchError;
-        }
+      if (outcome.sent) {
+        uploadRetryQueue.flush().catch(() => {});
+        return true;
       }
-
-      if (!response.ok) {
-        // If response is not ok, check the detailed error
-        const errorData = await response.json().catch(() => ({}));
-
-        // Check specifically for token expiration
-        if (response.status === 401 && errorData.error === 'token_expired') {
-          if (reauthenticateCallback) {
-            log.warn('_sendToServer: Calling reauthenticate callback with tokenExpired.');
-            reauthenticateCallback({ tokenExpired: true });
-          }
-          return { tokenExpired: true };
+      if (outcome.tokenExpired) {
+        if (reauthenticateCallback) {
+          log.warn('_sendToServer: Calling reauthenticate callback with tokenExpired.');
+          reauthenticateCallback({ tokenExpired: true });
         }
-        
-        // Log other error details
-        log.error(`_sendToServer: Data upload failed with status ${response.status}`, errorData);
-
-        // For unauthorized errors (not token expired), return auth error
-        if (response.status === 401 || response.status === 403) {
-          if (reauthenticateCallback) {
-            log.warn('_sendToServer: Calling reauthenticate callback with authError.');
-            reauthenticateCallback({ authError: true });
-          }
-          return { authError: true };
-        }
-        
-        throw new Error(`Server error: ${response.status}`);
+        uploadRetryQueue.enqueue(payload, idToken);
+        return { tokenExpired: true };
       }
-      
-      return true;
+      if (outcome.authError) {
+        if (reauthenticateCallback) {
+          log.warn('_sendToServer: Calling reauthenticate callback with authError.');
+          reauthenticateCallback({ authError: true });
+        }
+        return { authError: true };
+      }
+      if (outcome.retryable) {
+        uploadRetryQueue.enqueue(payload, idToken);
+      }
+      return false;
     }
   } catch (error) {
-    log.error('_sendToServer: Error during data sending:', error.message, error.stack);
-    console.error('Data upload failed:', error);
+    log.error('_sendToServer: Error during data sending:', describeSendError(error));
     return false;
   }
 }
@@ -1764,6 +1785,10 @@ module.exports = {
     isLocationPermissionMissing,
     applyManagedInputDataOverrides,
     buildCloudPayload,
-    maskScreenshotsForCycle
+    maskScreenshotsForCycle,
+    postCloudPayload,
+    sendToServer: _sendToServer,
+    uploadRetryQueue,
+    setFetchForTests: (fn) => { fetchForTests = fn; }
   }
 }; 

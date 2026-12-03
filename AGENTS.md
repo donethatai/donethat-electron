@@ -57,7 +57,7 @@ This document explains the DoneThat Desktop app to autonomous coding agents. It 
 1. Interval configured in `main.js` with `setCaptureInterval(minutes)` (default 5). Token is fetched inside each cycle.
 2. On each cycle (`src-main/capture.js`):
    - Collect audio transcript, window timeline into compact activity.
-   - If a local LLM is configured, process locally (`processLocal`) with current + previous screenshots; otherwise POST to Cloud Function `captureScreenshot` with `Authorization: Bearer <idToken>`. A local failure does not fall back to the cloud; the cycle is lost and the user is notified.
+   - If a local LLM is configured, process locally (`processLocal`) with current + previous screenshots; otherwise POST to Cloud Function `captureScreenshot` with `Authorization: Bearer <idToken>`. A local failure does not fall back to the cloud; the cycle is lost and the user is notified. A cloud upload that fails on the network, a 5xx/429 or an expired token is kept in memory and resent in the background (`src-main/uploadRetry.js`: backoff from 30 s, at most 3 cycles for 30 minutes, dropped if another account signs in); the cycle never waits on it.
 3. Errors/permission issues flag runtime issues per failing module and notify renderer; auth/token expiry is signaled back for refresh.
 
 ### Overlay Chat Flow
@@ -167,7 +167,7 @@ This document explains the DoneThat Desktop app to autonomous coding agents. It 
 
 Codex reviews every pull request. Treat these as P1 or higher:
 
-- Screenshots or audio written to disk outside the opt-in capture dump (`src-main/captureDump.js`), logged, or kept or uploaded beyond what the current capture cycle needs.
+- Screenshots or audio written to disk outside the opt-in capture dump (`src-main/captureDump.js`), logged, or kept or uploaded beyond what the current capture cycle needs. One exception: a cycle whose cloud upload failed is kept in memory by `src-main/uploadRetry.js` (at most 3 cycles, 30 minutes, same account) and resent unchanged; widening those bounds or persisting the queue is still P1.
 - Capture data (screenshots, audio, window titles, Wi-Fi names) sent to a host not listed in `docs/DATA_FLOW.md`, raw captures sent to DoneThat on the local-processing path, or Sentry `attachScreenshot` / `sendDefaultPii` turned on.
 - A secret, key, token or password in the code, a log line or a committed `.env`. The Firebase web config in `firebase-config.js` (see `SECURITY.md`) and the Sentry DSN are public client identifiers, not secrets.
 - API keys, auth tokens or other sensitive settings stored in `electron-store` without `encryptData` (`src-main/encryption.js`, Electron `safeStorage`).
