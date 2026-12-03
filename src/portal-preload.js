@@ -29,7 +29,7 @@ const TRUSTED_PORTAL_ORIGIN = 'https://app.donethat.ai';
  * list a capability once the host actually implements it - the portal trusts
  * this list and will not feature-detect any further.
  */
-const HOST_CAPABILITIES = ['setup-overlay', 'masking-sync', 'theme-sync', 'local-llm-status', 'onboarding-sources'];
+const HOST_CAPABILITIES = ['setup-overlay', 'masking-sync', 'theme-sync', 'local-llm-status', 'onboarding-sources', 'share-image'];
 
 /**
  * Whether this machine has its own LLM configured, as a bare boolean.
@@ -113,6 +113,25 @@ ipcRenderer.on('auth:reauth-result', (_event, payload) => {
 
 // Securely expose APIs to the webview page
 contextBridge.exposeInMainWorld('Donethat', {
+  /**
+   * Puts a PNG on the system clipboard. A blob or ClipboardItem from inside the
+   * webview is not reliable, so the main process writes it.
+   * @param {string} dataUrl `data:image/png;base64,...`
+   * @returns {Promise<boolean>} whether it was copied
+   */
+  copyImage: (dataUrl) => ipcRenderer.invoke('share:copy-image', dataUrl)
+    .then((result) => !!(result && result.success))
+    .catch(() => false),
+  /**
+   * Saves a PNG through the system save dialog. A download started inside the
+   * webview goes nowhere, so the main process asks where and writes the file.
+   * @param {string} dataUrl `data:image/png;base64,...`
+   * @param {string} filename suggested file name
+   * @returns {Promise<boolean>} whether a file was written (false when cancelled)
+   */
+  saveImage: (dataUrl, filename) => ipcRenderer.invoke('share:save-image', { dataUrl, filename })
+    .then((result) => !!(result && result.success))
+    .catch(() => false),
   openLink: (url) => {
     try {
       ipcRenderer.sendToHost('portal:open-link', url);

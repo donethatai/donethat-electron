@@ -3362,6 +3362,46 @@ ipcMain.handle('open-external', async (event, url) => {
   return { success: false, error: 'Invalid URL scheme' };
 });
 
+////// SHARE IMAGES (portal) /////
+
+// The web app's share cards ("Copy image", "Download"). Only PNG data URLs,
+// capped in size; nothing else crosses this bridge.
+const SHARE_IMAGE_PREFIX = 'data:image/png;base64,'
+const SHARE_IMAGE_MAX_BYTES = 15 * 1024 * 1024
+
+function shareImageFromDataUrl(dataUrl) {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith(SHARE_IMAGE_PREFIX)) return null
+  if (dataUrl.length > SHARE_IMAGE_MAX_BYTES * 1.4) return null
+  const image = nativeImage.createFromDataURL(dataUrl)
+  return image.isEmpty() ? null : image
+}
+
+ipcMain.handle('share:copy-image', async (event, dataUrl) => {
+  const image = shareImageFromDataUrl(dataUrl)
+  if (!image) return { success: false, error: 'Invalid image' }
+  require('electron').clipboard.writeImage(image)
+  return { success: true }
+})
+
+ipcMain.handle('share:save-image', async (event, payload) => {
+  const image = shareImageFromDataUrl(payload && payload.dataUrl)
+  if (!image) return { success: false, error: 'Invalid image' }
+  const name = String((payload && payload.filename) || 'donethat.png').replace(/[^\w.\- ]+/g, '').slice(0, 80) || 'donethat.png'
+  const owner = BrowserWindow.fromWebContents(event.sender.hostWebContents || event.sender) || undefined
+  const { canceled, filePath } = await require('electron').dialog.showSaveDialog(owner, {
+    defaultPath: name.endsWith('.png') ? name : `${name}.png`,
+    filters: [{ name: 'PNG image', extensions: ['png'] }],
+  })
+  if (canceled || !filePath) return { success: false, canceled: true }
+  try {
+    await require('fs').promises.writeFile(filePath, image.toPNG())
+    return { success: true }
+  } catch (e) {
+    log.error('Failed to save share image:', e)
+    return { success: false, error: e.message }
+  }
+})
+
 ////// WINDOWS /////
 
 // Separate window creation from showing
