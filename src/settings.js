@@ -529,6 +529,12 @@ async function handleCaptureToggleIntent(type, enabled) {
     return { success: false, reverted: true, managed: true };
   }
 
+  // Already set (the setup flow turning on a source the system has not allowed
+  // yet): nothing to save, only the permission to ask for again.
+  if (inputData[type] === enabled) {
+    return { success: true, reverted: false };
+  }
+
   const nextPartial = { [type]: enabled };
   const previousInputData = { ...inputData };
 
