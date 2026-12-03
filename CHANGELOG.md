@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Use post-quantum key exchange (X25519MLKEM768) for the app's own uploads and API calls (screenshots, summaries, your own LLM), not just its windows, wherever the server supports it.
 - Fix the main window disappearing on macOS whenever Don pops up with a message or closes.
 - Shorter text on the email confirmation screen; no email notice under the sign-in terms.
 - Hold recording for new accounts until setup in the web app is finished (tray: "Finish setup to record"; the top bar hides Pause, Finish Day and Ask Don meanwhile), let the web app's setup flow show and change recording sources, test the Linux screenshot command and start recording with an immediate capture. The hold ends when setup is finished, by itself when the setup window closes, and on sign-out; accounts the server does not mark are never held.

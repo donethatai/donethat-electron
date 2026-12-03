@@ -20,6 +20,9 @@ if (process.platform === 'linux') {
   }
 }
 
+// Before anything opens a TLS connection: offer post-quantum key exchange.
+require('./src-main/postQuantumTls').enablePostQuantumTls()
+
 const { app, ipcMain, Tray, Menu, BrowserWindow, nativeImage, nativeTheme, screen, Notification, powerMonitor, globalShortcut, session, webContents } = require('electron')
 const { createThemeController } = require('./src-main/theme')
 const path = require('path')
