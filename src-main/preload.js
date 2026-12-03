@@ -34,6 +34,7 @@ const validSendChannels = [
   'requestSystemAudioPermission',
   'requestLocationPermission',
   'updateLocationFeatureEnabled',
+  'updateOnboardingHold',
   'checkScreenCapturePermission',
   'updateInputDataSettings',
   'updateCaptureInterval',
@@ -79,7 +80,8 @@ const validSendChannels = [
 
   // Dashboard / summary
   'summarySubmitted',
-  'pauseUntilTomorrow'
+  'pauseUntilTomorrow',
+  'finishDay:restorePause'
 ];
 
 // Whitelisted channels for invoking main process handlers (async/promise)
@@ -100,6 +102,7 @@ const validInvokeChannels = [
   'get-linux-screenshot-command',
   'save-linux-screenshot-command',
   'test-linux-screenshot-command',
+  'linux-screenshot:test-saved',
   'get-gemini-api-key',
   'get-local-processing-state',
   'save-gemini-api-key',
@@ -137,6 +140,9 @@ const validInvokeChannels = [
   'log-time-hotkey:get',
   'log-time-hotkey:set',
   'getInitialPauseState',
+  'onboarding:start-recording',
+  'onboarding:os-permission-status',
+  'onboarding:get-hold-state',
   'update:check-status',
   'auto-update:get-disabled',
   'auto-update:toggle-disabled',
@@ -198,6 +204,7 @@ const validReceiveChannels = [
   'systemAudioPermission-recheck',
   'windowsPermission',
   'pauseStateChanged',
+  'onboarding:hold-state',
   'flag-permission-issues',
 
   // On-device model

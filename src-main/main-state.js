@@ -5,6 +5,8 @@ const { encryptData, decryptData, decryptDataWithRetry, isLegacyEncryptedData } 
 const { default: Store } = require('electron-store');
 const linuxAutostart = require('./linuxAutostart');
 const { recordSignal } = require('./telemetry');
+const { canRestoreFinishDayPause } = require('./finishDayPause');
+const { createOnboardingHold, uidFromIdToken } = require('./onboardingHold');
 
 // State variables
 let store = null;
@@ -14,6 +16,11 @@ let pauseState = {
   reason: null        // Reason for pausing (workday-start, pause-today, manual, etc.)
 };
 const PAUSE_REASON_PAUSE_TODAY = 'pause-today';
+// Set while a Finish day pause can still be undone (see finishDayPause.js).
+// Any other change to the pause drops it. Memory only: after a quit, crash or
+// update restart there is nothing to undo, so the saved pause lasts until the
+// day ends.
+let finishDayPauseHold = null; // { previousManualOverride, previousPause: { endTime, reason } | null }
 // Defaults match the backend's (functions/src/settings.ts): every day, all day.
 let userWorkdays = [0, 1, 2, 3, 4, 5, 6]; // 0=Sun, 6=Sat
 let userWorkhours = { start: "00:00", end: "23:59" };
@@ -21,6 +28,17 @@ let showWorkdayEndedNotification = true; // notifications.desktopWorkdayEnded fr
 let userHoliday = null; // Active holiday window, or null when none configured
 let userDayEndTime = null; // "HH:MM" day end from settings (org policy applied), or null when unset
 let lastSummaryTimestamp = null;
+// New accounts wait for setup before recording (see onboardingHold.js). The
+// held account is kept on disk (ONBOARDING_HOLD_STORE_KEY), so it starts held on
+// the next launch, before its settings arrive; any other account, which is
+// every existing one, never starts held.
+const onboardingHold = createOnboardingHold();
+const ONBOARDING_HOLD_STORE_KEY = 'onboardingHold'; // { uid, until }: the held account, if any
+// Per-uid map written by builds before this one was released; ignored and removed.
+const LEGACY_ONBOARDING_HOLD_STORE_KEY = 'onboardingHoldByUid';
+const MAX_TIMER_DELAY_MS = 2147483647;
+let onboardingHoldExpiryTimer = null;
+let lastOnboardingHoldActive = false;
 
 // Mirrors resolveDayEndMinutes in the backend (functions/src/utils/logicalDay.ts),
 // so "pause for today" ends exactly when the server closes the day.
@@ -39,6 +57,7 @@ let userStatus = 'active'; // User status - 'active' or 'inactive'
 // Function references that will be set by main.js
 let checkAndAdjustRecording = null;
 let navigateToView = null;
+let onOnboardingHoldChange = null; // main.js: top bar and Don follow the hold
 let mainWindow = null;
 let overlayWindow = null;
 
@@ -611,6 +630,7 @@ async function initState(options = {}) {
   // Store callback functions
   checkAndAdjustRecording = options.checkRecording;
   navigateToView = options.navigateToView;
+  onOnboardingHoldChange = options.onOnboardingHoldChange || null;
   mainWindow = options.mainWindow;
   overlayWindow = options.overlayWindow;
   try {
@@ -625,6 +645,7 @@ async function initState(options = {}) {
     // Load saved states
     loadWorkSettings();
     loadSummaryTimestamp();
+    dropLegacyOnboardingHolds();
 
     resume();
     
@@ -668,7 +689,12 @@ async function initState(options = {}) {
       stopStateValidation,
       resume,
       isSystemIdle,
-      clearSystemIdleFlags
+      clearSystemIdleFlags,
+      isOnboardingHoldActive,
+      wasOnboardingHeldThisSession,
+      releaseOnboardingHold,
+      takeOnboardingImmediateCapture,
+      getRecordingBlocker
     };
   } catch (error) {
     log.error('Failed to initialize state:', error);
@@ -1037,6 +1063,7 @@ function _checkWorkdayEndNotification() {
 
 function _clearPauseStateAndCheckRecording(source = 'clear-pause') {
   recordPauseStateCleared(source);
+  finishDayPauseHold = null;
 
   if (pauseState.timeoutId) {
     clearTimeout(pauseState.timeoutId);
@@ -1081,6 +1108,7 @@ function _handlePauseTimeout(reason) {
 
 // Function to pause recording for a specified duration
 function pauseRecording(duration, mainWindow, reason = null) {
+  finishDayPauseHold = null;
   if (pauseState.timeoutId) {
     clearTimeout(pauseState.timeoutId);
     pauseState.timeoutId = null;
@@ -1220,6 +1248,7 @@ function recordingStarted(mainWindow) {
   // Reset pause state
   const wasPaused = isPaused(); // Check if we were paused
   recordPauseStateCleared('recording-started');
+  finishDayPauseHold = null;
   pauseState = { endTime: null, timeoutId: null };
   
   // Clear the saved pause state
@@ -1292,6 +1321,54 @@ function savePauseState() {
   safeStoreOperation(() => store.set('pauseState', stateToSave), 'save pause state');
 }
 
+// Undoes the Finish day pause if it is still the one Finish day set: clears it,
+// puts back the work-hours override from before the click and re-validates work
+// hours (outside them, the work-hours pause applies). Drops the hold either way.
+function _restoreFinishDayPause(source) {
+  const hold = finishDayPauseHold;
+  const restorable = canRestoreFinishDayPause({
+    hold,
+    paused: isPaused(),
+    reason: pauseState.reason
+  });
+  recordSignal('finish_day_pause_restore', { restored: restorable, source });
+  finishDayPauseHold = null;
+  if (!restorable) return false;
+
+  recordPauseStateCleared('finish-day-restore');
+  if (pauseState.timeoutId) {
+    clearTimeout(pauseState.timeoutId);
+  }
+  pauseState = { endTime: null, timeoutId: null, reason: null };
+  savePauseState();
+  setManualOverrideWorkHours(hold.previousManualOverride);
+  _scheduleNextWorkEndCheck();
+  // A shorter pause from before the click (e.g. an hour from the tray) that has
+  // not run out yet comes back as it was.
+  const previousRemainingMs = hold.previousPause ? hold.previousPause.endTime - Date.now() : 0;
+  if (previousRemainingMs > 0) {
+    pauseRecording(previousRemainingMs, null, hold.previousPause.reason);
+    return true;
+  }
+  // Re-applies a work-hours pause when outside work hours, then adjusts recording.
+  _validateState();
+  return true;
+}
+
+// The current pause runs at least until the logical day ends.
+function _pauseLastsToDayEnd(now = new Date()) {
+  return isPaused() && pauseState.endTime.getTime() >= _nextDayEnd(now).getTime();
+}
+
+// Whether a time falls in the current logical day. A missing or unreadable time
+// does not: nothing is known to be about today.
+function _isInCurrentLogicalDay(time, now = new Date()) {
+  if (time === null || time === undefined) return false;
+  const date = new Date(time);
+  if (Number.isNaN(date.getTime())) return false;
+  return _nextDayEnd(date).getTime() === _nextDayEnd(now).getTime();
+}
+
 // Function to load pause state using electron-store
 function loadPauseState() {
   // Skip if store is not initialized
@@ -1330,6 +1407,7 @@ function loadPauseState() {
         clearTimeout(pauseState.timeoutId);
       }
       pauseState = { endTime: null, timeoutId: null, reason: null };
+      finishDayPauseHold = null;
     }
   }
   
@@ -1476,6 +1554,10 @@ function setupIPCHandlers() {
     const mainWindow = event.sender.getOwnerBrowserWindow();
     
     if (setIdToken(token)) {
+      // Before recording is adjusted below: another account's hold must not
+      // carry over, and a held account must not record before its settings load.
+      setOnboardingHoldAccount(token);
+
       // Check if we're outside of work hours and should pause
       // Respect manual override: do not auto-pause if user manually resumed
       const now = new Date();
@@ -1498,6 +1580,20 @@ function setupIPCHandlers() {
     }
   });
   
+  // The renderer forwards `settings.onboarding.holdRecording` and
+  // `holdRecordingUntil` from every settings snapshot, with the account it
+  // belongs to and when it was asked for.
+  ipcMain.on('updateOnboardingHold', (_event, payload) => {
+    const snapshot = payload && typeof payload === 'object' ? payload : {};
+    onboardingHold.applySnapshot({
+      hold: snapshot.hold,
+      until: snapshot.until,
+      uid: snapshot.uid,
+      requestedAt: snapshot.requestedAt
+    });
+    syncOnboardingHold('onboarding-hold');
+  });
+
   ipcMain.on('logout', (event) => {
     resetSessionState();
     
@@ -1512,7 +1608,7 @@ function setupIPCHandlers() {
     const mainWindow = event.sender.getOwnerBrowserWindow();
 
     if (setIdToken(newToken)) {
-      // Token updated successfully
+      setOnboardingHoldAccount(newToken, { adjust: true });
     } else {
       log.warn('Token refresh failed - no valid token received');
       if (mainWindow) {
@@ -1630,13 +1726,43 @@ function setupIPCHandlers() {
     return isPaused();
   });
 
-  // From dashboard
-  ipcMain.on('pauseUntilTomorrow', (event) => {
+  // From dashboard. Finish day sends { source: 'finish-day' } on its click:
+  // recording pauses until the day ends while the summary is drafted and
+  // reviewed. A pause that already lasts that long is left alone; a shorter one
+  // (the user's hour, work hours) is extended and comes back as it was if the
+  // review ends without a submit. 'summarySubmitted' keeps the pause;
+  // 'finishDay:restorePause' undoes it; logout and the next start drop the hold.
+  ipcMain.on('pauseUntilTomorrow', (event, options) => {
     if (!isManualPauseAllowed()) {
       return;
     }
+    const fromFinishDay = options?.source === 'finish-day';
+    if (fromFinishDay && _pauseLastsToDayEnd()) return;
     const mainWindow = event.sender.getOwnerBrowserWindow();
+    const previousManualOverride = manualOverrideWorkHours;
+    const previousPause = isPaused()
+      ? { endTime: pauseState.endTime.getTime(), reason: pauseState.reason }
+      : null;
     pauseForToday(mainWindow);
+    if (fromFinishDay && isPaused() && pauseState.reason === PAUSE_REASON_PAUSE_TODAY) {
+      finishDayPauseHold = { previousManualOverride, previousPause };
+    }
+  });
+
+  // Finish day ended without a submitted summary (cancel, close, nothing to
+  // summarize, error, Setup opened): put recording back the way it was before
+  // the click. The dashboard sends this on every such exit and with
+  // { source: 'dashboard-init' } when it loads, in case it reloaded during a
+  // review; without a hold it is a no-op.
+  ipcMain.on('finishDay:restorePause', (event, options) => {
+    if (!finishDayPauseHold) return;
+    const fromDashboardInit = options?.source === 'dashboard-init';
+    if (!_restoreFinishDayPause(fromDashboardInit ? 'dashboard-init' : 'review-ended')) return;
+
+    const ownerWindow = event?.sender?.getOwnerBrowserWindow?.();
+    if (ownerWindow && !ownerWindow.isDestroyed?.()) {
+      ownerWindow.webContents.send('pauseStateChanged', isPaused());
+    }
   });
 
   // Add IPC handler for pause state updates
@@ -1649,6 +1775,14 @@ function setupIPCHandlers() {
 
   // Listen for summary submission events
   ipcMain.on('summarySubmitted', (event, data) => {
+    // The summary is in: recording stays paused until the day ends. The pause
+    // from the click stands; if it was undone or cut short meanwhile, pause
+    // now, but only while the draft's day is still today: a review left open
+    // past the day end must not pause the new day.
+    finishDayPauseHold = null;
+    if (isManualPauseAllowed() && !_pauseLastsToDayEnd() && _isInCurrentLogicalDay(data?.lastSummaryPeriodEnd)) {
+      pauseForToday(event?.sender?.getOwnerBrowserWindow?.() || null);
+    }
     // Check if we received the period end time
     if (data && data.lastSummaryPeriodEnd) {
       // Store the period end time
@@ -2620,6 +2754,7 @@ function resetSessionState() {
   
   // Clear pause state and timers
   recordPauseStateCleared('reset-session');
+  finishDayPauseHold = null;
   if (pauseState.timeoutId) {
     clearTimeout(pauseState.timeoutId);
   }
@@ -2653,6 +2788,127 @@ function resetSessionState() {
   userStatus = 'active';
 
   managedAppSettings = normalizeManagedAppSettings(null);
+
+  // The hold belongs to the account that reported it; signing out ends it.
+  forgetPersistedOnboardingHold(onboardingHold.getAccountUid());
+  onboardingHold.reset();
+  syncOnboardingHold('logout', { adjust: false });
+}
+
+// The stored hold for uid ({ until }), or null when uid is not the held account.
+function readPersistedOnboardingHold(uid) {
+  const saved = safeStoreOperation(() => (store ? store.get(ONBOARDING_HOLD_STORE_KEY) : null), 'read onboarding hold');
+  if (!uid || !saved || typeof saved !== 'object' || saved.uid !== uid) return null;
+  return { until: saved.until ?? null };
+}
+
+function forgetPersistedOnboardingHold(uid) {
+  if (!store || !readPersistedOnboardingHold(uid)) return;
+  safeStoreOperation(() => store.delete(ONBOARDING_HOLD_STORE_KEY), 'forget onboarding hold');
+}
+
+// Keeps the held account on disk, and writes only when that changes: an
+// account that is never held never touches the store.
+function persistOnboardingHold() {
+  const uid = onboardingHold.getAccountUid();
+  if (!uid || !store) return;
+  if (!onboardingHold.isActive()) {
+    forgetPersistedOnboardingHold(uid);
+    return;
+  }
+  const until = onboardingHold.expiresAt();
+  const current = readPersistedOnboardingHold(uid);
+  if (current && current.until === until) return;
+  safeStoreOperation(() => store.set(ONBOARDING_HOLD_STORE_KEY, { uid, until }), 'save onboarding hold');
+}
+
+function dropLegacyOnboardingHolds() {
+  safeStoreOperation(() => {
+    if (store && store.get(LEGACY_ONBOARDING_HOLD_STORE_KEY) !== undefined) {
+      store.delete(LEGACY_ONBOARDING_HOLD_STORE_KEY);
+    }
+  }, 'drop legacy onboarding holds');
+}
+
+function scheduleOnboardingHoldExpiry() {
+  if (onboardingHoldExpiryTimer) {
+    clearTimeout(onboardingHoldExpiryTimer);
+    onboardingHoldExpiryTimer = null;
+  }
+  const until = onboardingHold.expiresAt();
+  if (until === null) return;
+  const delay = Math.min(Math.max(until - Date.now(), 0), MAX_TIMER_DELAY_MS);
+  onboardingHoldExpiryTimer = setTimeout(() => {
+    onboardingHoldExpiryTimer = null;
+    syncOnboardingHold('onboarding-hold-expired');
+  }, delay);
+}
+
+// Brings the stored value, the expiry timer and recording in line with the
+// hold. Every change of the hold ends here, and this is the one place that
+// notices it: main.js is told (top bar, Don) and recording is re-checked, which
+// also refreshes the tray and menus. `adjust: false` when the caller adjusts
+// recording itself right after.
+function syncOnboardingHold(source, { adjust = true } = {}) {
+  const active = onboardingHold.isActive();
+  persistOnboardingHold();
+  scheduleOnboardingHoldExpiry();
+  if (active === lastOnboardingHoldActive) return;
+  lastOnboardingHoldActive = active;
+  log.info(`[onboarding] recording hold ${active ? 'on' : 'off'} (${source})`);
+  if (onOnboardingHoldChange) onOnboardingHoldChange(active);
+  if (adjust && checkAndAdjustRecording) checkAndAdjustRecording(source);
+}
+
+// The signed-in account, read from its token. A different account than the one
+// the hold belongs to drops it; a held account starts held from the stored value.
+function setOnboardingHoldAccount(token, { adjust = false } = {}) {
+  const uid = uidFromIdToken(token);
+  if (!uid) return;
+  const previousUid = onboardingHold.getAccountUid();
+  const persisted = readPersistedOnboardingHold(uid);
+  if (onboardingHold.setAccount(uid, persisted) && previousUid && previousUid !== uid) {
+    log.info('[onboarding] signed-in account changed; previous hold dropped');
+  }
+  syncOnboardingHold('onboarding-hold-account', { adjust });
+}
+
+function isOnboardingHoldActive() {
+  return onboardingHold.isActive();
+}
+
+// "Start recording" captures once right away: true the first time per account
+// session, false after that.
+function takeOnboardingImmediateCapture() {
+  return onboardingHold.takeImmediateCapture();
+}
+
+// Why recording is off right now, or null when it should run. main.js decides
+// recording from this and the setup flow's "start recording" reply names the
+// reason from it, so the two cannot drift apart.
+function getRecordingBlocker() {
+  if (!idToken) return 'not-logged-in';
+  if (userStatus !== 'active') return 'account-inactive';
+  if (isPaused()) return 'paused';
+  if (!hasScreenCapturePermission) return 'screen-permission-missing';
+  if (isSystemIdle()) return 'system-idle';
+  if (isOnboardingHoldActive()) return 'onboarding-hold';
+  return null;
+}
+
+// The account was held this session, so setup is finishing or finished here.
+function wasOnboardingHeldThisSession() {
+  return onboardingHold.wasHeldThisSession();
+}
+
+// "Start recording" from the web app's setup flow: sticks for this account
+// until sign-out or an account change. Leaves pause state alone. The caller
+// adjusts recording.
+function releaseOnboardingHold() {
+  const wasHeld = onboardingHold.release();
+  if (wasHeld) log.info('[onboarding] recording hold released locally');
+  syncOnboardingHold('onboarding-start', { adjust: false });
+  return wasHeld;
 }
 
 /**
@@ -2683,6 +2939,8 @@ function setupPowerMonitorHandlers() {
   
   powerMonitor.on('resume', () => {
     isSystemSuspended = false;
+    // Timers stall while asleep: a hold whose window ended meanwhile lets go now.
+    syncOnboardingHold('power-resume', { adjust: false });
     // Rebase timers after system resume
     resume();
     if (checkAndAdjustRecording) {
@@ -2692,6 +2950,7 @@ function setupPowerMonitorHandlers() {
   
   powerMonitor.on('unlock-screen', () => {
     isScreenLocked = false;
+    syncOnboardingHold('power-unlock', { adjust: false });
     // Rebase timers after unlock as some Windows devices may not emit 'resume'
     // and existing setTimeouts would otherwise extend pauses by sleep duration
     resume();
@@ -3036,6 +3295,11 @@ module.exports = {
   isSystemIdle,
   clearSystemIdleFlags,
   isManualPauseAllowed,
+  isOnboardingHoldActive,
+  wasOnboardingHeldThisSession,
+  releaseOnboardingHold,
+  takeOnboardingImmediateCapture,
+  getRecordingBlocker,
   getClientTelemetryEnabled,
   getGeminiApiKey,
   getLocalProcessingState,

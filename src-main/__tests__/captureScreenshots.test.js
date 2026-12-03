@@ -59,7 +59,8 @@ const {
   captureScreenshot,
   captureScreenshotDetailed,
   checkScreenCapturePermission,
-  getMacScreenAccessStatus
+  getMacScreenAccessStatus,
+  wasMacScreenPermissionAsked
 } = require('../captureScreenshots')
 
 const minimalScreenSource = {
@@ -349,6 +350,33 @@ describe('checkScreenCapturePermission (macOS TCC priority)', () => {
 
     expect(result).toBe(true)
     jest.useRealTimers()
+  })
+
+  test('the interactive check on macOS records that this machine was asked', async () => {
+    mockGetMediaAccessStatus.mockReturnValue('denied')
+    mockGetScreenSources.mockResolvedValue([minimalScreenSource])
+
+    await checkScreenCapturePermission('request', { interactive: true })
+
+    expect(mockStore.set).toHaveBeenCalledWith('macScreenPermissionAsked', true)
+  })
+
+  test('background checks never record an ask', async () => {
+    mockGetMediaAccessStatus.mockReturnValue('denied')
+    await checkScreenCapturePermission('heartbeat-sample')
+    mockGetMediaAccessStatus.mockReturnValue('granted')
+    await checkScreenCapturePermission('request', { interactive: true })
+    mockGetMediaAccessStatus.mockReturnValue('restricted')
+    await checkScreenCapturePermission('request', { interactive: true })
+
+    expect(mockStore.set).not.toHaveBeenCalledWith('macScreenPermissionAsked', true)
+  })
+
+  test('wasMacScreenPermissionAsked reads the marker on macOS only', () => {
+    mockStore.get.mockImplementation((key) => (key === 'macScreenPermissionAsked' ? true : undefined))
+    expect(wasMacScreenPermissionAsked()).toBe(true)
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    expect(wasMacScreenPermissionAsked()).toBe(false)
   })
 
   test('getMacScreenAccessStatus returns null on non-darwin', () => {

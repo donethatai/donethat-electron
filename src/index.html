@@ -288,7 +288,7 @@
             By using DoneThat, I accept the 
             <a href="https://donethat.ai/terms" target="_blank" class="underline">Terms</a> 
             and 
-            <a href="https://donethat.ai/privacy" target="_blank" class="underline">Privacy Policy</a>
+            <a href="https://donethat.ai/privacy" target="_blank" class="underline">Privacy Policy</a>.
           </div>
         </div>
       </div>
@@ -323,6 +323,38 @@
                 <button type="submit" id="mfaVerifyBtn" class="dt-button dt-button--solid flex-1">Verify</button>
               </div>
             </form>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Email verification view: signed in, email not confirmed yet -->
+    <div id="verifyEmailView" class="view-container hidden">
+      <div class="auth-page">
+        <div class="auth-header">
+          <img src="../resources/logomark.svg" alt="DoneThat" class="auth-logo auth-logo--light" />
+          <img src="../resources/logomark-dark.svg" alt="DoneThat" class="auth-logo auth-logo--dark" />
+        </div>
+        <div class="auth-container">
+          <div class="dt-card dt-card-page">
+            <div class="auth-form">
+              <div>
+                <p class="dt-label">Confirm your email address</p>
+                <p id="verifyEmailAddress" class="text-sm font-medium break-all mb-2"></p>
+                <p class="text-sm text-gray-600">Open the link we emailed you.</p>
+              </div>
+              <div id="verifyEmailStatus" class="hidden dt-supporting-text" role="status"></div>
+              <div id="verifyEmailError" class="hidden text-sm text-red-600" role="alert"></div>
+              <div>
+                <button type="button" id="verifyEmailDoneBtn" class="dt-button dt-button--solid dt-button--full">I've confirmed it</button>
+              </div>
+              <div>
+                <button type="button" id="verifyEmailResendBtn" class="dt-button dt-button--secondary dt-button--full">Resend email</button>
+              </div>
+              <div class="text-center mt-2">
+                <a href="#" id="verifyEmailSignOut" class="auth-link">Use a different account</a>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -386,7 +418,7 @@
             By using DoneThat, I accept the 
             <a href="https://donethat.ai/terms" target="_blank" class="underline">Terms</a> 
             and 
-            <a href="https://donethat.ai/privacy" target="_blank" class="underline">Privacy Policy</a>
+            <a href="https://donethat.ai/privacy" target="_blank" class="underline">Privacy Policy</a>.
           </div>
         </div>
       </div>

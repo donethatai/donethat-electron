@@ -1727,11 +1727,32 @@ function getInputDataSettings() {
   return { ...inputDataSettings };
 }
 
+/**
+ * Runs one capture cycle now when recording is on, instead of waiting for the
+ * first-cycle delay (finishing setup in the web app shows a capture straight
+ * away). The regular interval then continues from now. A cycle still running is
+ * not doubled: _runCaptureCycle skips an overlap itself.
+ * @returns {{started: boolean, reason?: string}}
+ */
+function captureNow() {
+  if (!isCapturing()) return { started: false, reason: 'not-recording' };
+  if (initialCaptureDelayTimer) {
+    clearTimeout(initialCaptureDelayTimer);
+    initialCaptureDelayTimer = null;
+  }
+  scheduleRepeatingCaptureInterval();
+  _runCaptureCycle().catch((error) => {
+    log.error('captureNow: Error during capture cycle:', error);
+  });
+  return { started: true };
+}
+
 module.exports = {
   captureAndSend,
   startCaptureInterval,
   stopCaptureInterval,
   isCapturing,
+  captureNow,
   getInputDataSettings,
   setCaptureInterval,
   initCapture,

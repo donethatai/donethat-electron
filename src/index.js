@@ -7,12 +7,17 @@ const ipcRenderer = window.electronAPI;
 const { auth } = require('./firebase.js');
 
 const { initializeSettings, loadUserSettings, isLocationFeatureEnabled } = require('./settings.js');
-const { initializeAuth, prefetchGoogleSignInUrl } = require('./auth.js');
+const { initializeAuth, prefetchGoogleSignInUrl, isAwaitingEmailVerification } = require('./auth.js');
 const { initializeDashboard, resetSummaryState } = require('./dashboard.js');
 const { initializePermissions } = require('./permissions.js');
 const { initializeAnalytics, trackPageView } = require('./analytics.js');
 const { initializeFeedback } = require('./feedback.js');
 const { routeLink } = require('./link-router.js');
+const {
+  isOnboardingBridgeChannel,
+  handleOnboardingBridgeMessage,
+  stopPushingSourcesState
+} = require('./onboarding-bridge.js');
 const { showBanner } = require('./notify.js');
 const {
   drainPendingPortalBridge,
@@ -908,6 +913,16 @@ function attachPortalViewListeners(view) {
     } else if (event.channel === 'desktop:open-setup') {
       const payload = event.args && event.args[0] || {};
       openSetupOverlay(payload.section);
+    } else if (isOnboardingBridgeChannel(event.channel)) {
+      // Same check as the token paths: only the portal at its trusted origin.
+      if (!isTrustedPortalView(view)) return;
+      // Replies only ever go to the page that asked, and never once it is gone
+      // or has left the trusted origin.
+      const replyToView = (channel, payload) => {
+        if (!isActivePortalView() || !isTrustedPortalView(view)) return;
+        try { view.send(channel, payload); } catch (e) {}
+      };
+      await handleOnboardingBridgeMessage(event.channel, event.args, replyToView);
     } else if (event.channel === 'updateCaptureInterval') {
       const minutes = event.args && event.args[0];
       if (Number.isFinite(minutes)) {
@@ -994,6 +1009,7 @@ function destroyPortalView(reason) {
   console.info('[PortalLifecycle] destroy', reason || 'unknown');
   const view = portalView;
   portalView = null;
+  stopPushingSourcesState();
   portalDomReady = false;
   portalLoadRetries = 0;
   portalFreshAtMs = 0;
@@ -1400,7 +1416,8 @@ function recoverPortalView(reason, options = {}) {
 setTimeout(() => {
   // Use the secure preload bridge instead of requiring electron in the renderer
   try {
-    ipcRenderer.send('initialAuthCheck', !!auth.currentUser);
+    // An unconfirmed email is not signed in yet: show the window so the user sees the confirm screen.
+    ipcRenderer.send('initialAuthCheck', !!auth.currentUser?.emailVerified);
   } catch (_) {}
   // Windows needed 3s, 1s was enough for mac
 }, 3000);
@@ -1408,6 +1425,7 @@ setTimeout(() => {
 // Get references to views and elements
 const signInView = document.getElementById("signInView");
 const mfaChallengeView = document.getElementById("mfaChallengeView");
+const verifyEmailView = document.getElementById("verifyEmailView");
 const signUpView = document.getElementById("signUpView");
 const resetView = document.getElementById("resetView");
 const dashboardView = document.getElementById("dashboardView");
@@ -1480,6 +1498,12 @@ function navigateToView(viewName) {
     viewName = 'signin';
   }
 
+  // Signed in with an email that is not confirmed yet: that screen stands in
+  // for sign-in until the email is confirmed or the user signs out.
+  if (viewName === 'signin' && isAwaitingEmailVerification()) {
+    viewName = 'verify-email';
+  }
+
   // Show the requested view
   let viewToShow;
   switch (viewName) {
@@ -1491,6 +1515,10 @@ function navigateToView(viewName) {
       break;
     case 'mfa':
       viewToShow = mfaChallengeView;
+      break;
+    case 'verify-email':
+      viewToShow = isAwaitingEmailVerification() ? verifyEmailView : signInView;
+      if (viewToShow === signInView) viewName = 'signin';
       break;
     case 'signup':
       viewToShow = signUpView;
@@ -1520,7 +1548,7 @@ function navigateToView(viewName) {
   viewToShow.classList.remove('hidden');
 
   const appTopbar = document.getElementById('appTopbar');
-  const isAuthScreen = (viewName === 'signin' || viewName === 'signup' || viewName === 'reset' || viewName === 'mfa');
+  const isAuthScreen = (viewName === 'signin' || viewName === 'signup' || viewName === 'reset' || viewName === 'mfa' || viewName === 'verify-email');
   if (appTopbar) {
     const shouldHideTopbar = isAuthScreen;
     if (shouldHideTopbar) appTopbar.classList.add('hidden');
@@ -1550,6 +1578,9 @@ function navigateToView(viewName) {
 }
 
 async function loadUserSettingsCallback() {
+  // The settings listener also fires for a user who has not confirmed their
+  // email; they are not signed in to the app yet, so leave them where they are.
+  if (isAwaitingEmailVerification()) return;
   // Keep spinner visible during the entire process - no need to call showBlockingSpinner() again
   try {
     const result = await loadUserSettings();
@@ -2083,6 +2114,45 @@ document.addEventListener('DOMContentLoaded', async () => {
     setRecordingIcon(isPaused);
   });
 
+  // A new account finishing setup in the web app: nothing records yet, so the
+  // recording control, Finish Day and Ask Don are hidden until the hold ends
+  // (main sends every change). Anything but an explicit hold for a signed-in
+  // user shows them, so an account that is not held never loses them.
+  const recordingControl = recordingBtn?.closest('.recording-control') || null;
+  const finishDayBtn = document.getElementById('generateSummaryBtn');
+  const askDonBtn = document.getElementById('openChatBtn');
+  let onboardingHeld = false;
+  function setTopbarControlVisible(element, visible) {
+    if (element) element.style.display = visible ? '' : 'none';
+  }
+  function applyOnboardingHoldToTopbar() {
+    const visible = !(onboardingHeld === true && !!auth.currentUser);
+    if (!visible) toggleRecordingMenu(false);
+    const wasHidden = recordingControl?.style.display === 'none';
+    setTopbarControlVisible(recordingControl, visible);
+    setTopbarControlVisible(finishDayBtn, visible);
+    setTopbarControlVisible(askDonBtn, visible);
+    // Back from hidden: show the pause state as it is now.
+    if (wasHidden && visible) {
+      ipcRenderer.invoke('getInitialPauseState')
+        .then((isPaused) => setRecordingIcon(isPaused))
+        .catch(() => {});
+    }
+  }
+  ipcRenderer.on('onboarding:hold-state', (held) => {
+    onboardingHeld = held === true;
+    applyOnboardingHoldToTopbar();
+  });
+  ipcRenderer.invoke('onboarding:get-hold-state').then((held) => {
+    onboardingHeld = held === true;
+    applyOnboardingHoldToTopbar();
+  }).catch(() => {});
+  // Signing out or switching accounts ends any hold; main confirms, this does not wait.
+  onAuthStateChanged(auth, (user) => {
+    if (!user) onboardingHeld = false;
+    applyOnboardingHoldToTopbar();
+  });
+
   document.addEventListener('manual-pause-policy-updated', () => {
     updateRecordingMenuState(lastKnownPauseState);
   });
@@ -2178,7 +2248,7 @@ function hideBlockingSpinner() {
 function updateTopbarVisibility() {
   const appTopbar = document.getElementById('appTopbar');
   const currentView = getCurrentView();
-  const isAuthScreen = (currentView === 'signin' || currentView === 'signup' || currentView === 'reset' || currentView === 'mfa');
+  const isAuthScreen = (currentView === 'signin' || currentView === 'signup' || currentView === 'reset' || currentView === 'mfa' || currentView === 'verify-email');
   
   if (appTopbar) {
     const shouldHideTopbar = isAuthScreen;
