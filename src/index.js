@@ -146,7 +146,8 @@ const pendingPortalBridge = {
   reauthResult: null,
   logout: false,
   reloadAfterLoad: false,
-  logTime: false
+  logTime: false,
+  workToolGrant: null
 };
 
 // Inform main that renderer is ready to receive auth tokens as early as possible
@@ -706,6 +707,8 @@ function flushPendingPortalBridgeActions(view) {
         view.send('auth:reauth-result', action.payload);
       } else if (action.type === 'logTime') {
         view.send('desktop:log-time');
+      } else if (action.type === 'workToolGrant') {
+        view.send('desktop:worktool-grant', action.payload);
       }
     } catch (e) {
       console.error('[PortalSync] Error sending pending bridge action', action.type, e);
@@ -1623,6 +1626,8 @@ async function loadUserSettingsCallback() {
       // Now hide spinner only after we've prepared everything for navigation
       navigateToView('signup-next');
     }
+    // Signed in now: a work tool sign-in that arrived while the session was restoring goes on.
+    releaseWorkToolGrantAwaitingSignIn();
     
     // Hide spinner after everything is complete, including view transition
     hideBlockingSpinner();
@@ -2320,6 +2325,44 @@ ipcRenderer.on('auth:calendar-linked', () => {
     }
   } catch (_) {}
 });
+
+// A work tool sign-in the browser handed over (donethat://worktool): the portal confirms it as
+// the account signed in here, on the page it is showing. A link that launches the app arrives
+// before the saved session is restored, so it waits for sign-in to finish (as long as the grant
+// itself lives) instead of being dropped.
+const WORKTOOL_GRANT_HOLD_MS = 10 * 60 * 1000;
+let workToolGrantAwaitingSignIn = null;
+
+function releaseWorkToolGrantAwaitingSignIn() {
+  const held = workToolGrantAwaitingSignIn;
+  if (!held || !isAuthenticated()) return;
+  workToolGrantAwaitingSignIn = null;
+  if (Date.now() - held.at > WORKTOOL_GRANT_HOLD_MS) return;
+  deliverWorkToolGrant(held.payload);
+}
+
+ipcRenderer.on('auth:worktool-grant', (payload) => {
+  if (!payload || !payload.grant) return;
+  if (!isAuthenticated()) {
+    workToolGrantAwaitingSignIn = { payload, at: Date.now() };
+    return;
+  }
+  deliverWorkToolGrant(payload);
+});
+
+function deliverWorkToolGrant(payload) {
+  try {
+    if (getCurrentView() !== 'dashboard') navigateToView('dashboard');
+    const view = ensurePortalActive('worktool-grant');
+    if (view && portalDomReady && isTrustedPortalView(view)) {
+      view.send('desktop:worktool-grant', payload);
+      return;
+    }
+    pendingPortalBridge.workToolGrant = payload;
+  } catch (e) {
+    console.error('[PortalSync] Error handing over a work tool sign-in', e);
+  }
+}
 
 ipcRenderer.on('auth:custom-token-for-portal', (payload) => {
   try {

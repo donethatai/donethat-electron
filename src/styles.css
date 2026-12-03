@@ -1891,7 +1891,8 @@ h6,
 #signInView .auth-container,
 #signUpView .auth-container,
 #mfaChallengeView .auth-container,
-#resetView .auth-container {
+#resetView .auth-container,
+#verifyEmailView .auth-container {
   max-width: 448px;
 }
 
@@ -1925,12 +1926,14 @@ h6,
   text-align: center;
 }
 
-/* Login / signup / MFA / reset — match donethat-webapp (filled primary, card, spacing).
-   Scoped to view IDs so #settingsView .auth-page is unaffected. */
+/* Login / signup / MFA / reset / email confirmation — match donethat-webapp (filled primary,
+   card, spacing). Scoped to view IDs so #settingsView .auth-page is unaffected: a new auth view
+   must be added to every list below, or it renders unstyled. */
 #signInView .dt-card-page,
 #signUpView .dt-card-page,
 #mfaChallengeView .dt-card-page,
-#resetView .dt-card-page {
+#resetView .dt-card-page,
+#verifyEmailView .dt-card-page {
   border-radius: var(--dt-radius-xl);
   padding: var(--dt-space-8) var(--dt-space-6);
   border-color: var(--dt-color-border-subtle);
@@ -1940,7 +1943,8 @@ h6,
 #signInView .auth-form,
 #signUpView .auth-form,
 #mfaChallengeView .auth-form,
-#resetView .auth-form {
+#resetView .auth-form,
+#verifyEmailView .auth-form {
   display: flex;
   flex-direction: column;
   gap: var(--dt-space-6);
@@ -1949,7 +1953,8 @@ h6,
 #signInView .dt-label,
 #signUpView .dt-label,
 #mfaChallengeView .dt-label,
-#resetView .dt-label {
+#resetView .dt-label,
+#verifyEmailView .dt-label {
   font-weight: var(--dt-font-weight-medium);
   color: var(--dt-color-text-muted);
 }
@@ -1963,7 +1968,8 @@ h6,
 }
 
 #signInView .dt-button--secondary.dt-button--full,
-#signUpView .dt-button--secondary.dt-button--full {
+#signUpView .dt-button--secondary.dt-button--full,
+#verifyEmailView .dt-button--secondary.dt-button--full {
   border-radius: var(--dt-radius-lg);
   min-height: 48px;
   padding: 12px 16px;
@@ -1972,14 +1978,16 @@ h6,
 }
 
 #signInView .dt-button--secondary.dt-button--full:hover:not(:disabled),
-#signUpView .dt-button--secondary.dt-button--full:hover:not(:disabled) {
+#signUpView .dt-button--secondary.dt-button--full:hover:not(:disabled),
+#verifyEmailView .dt-button--secondary.dt-button--full:hover:not(:disabled) {
   background: var(--dt-color-surface-subtle);
 }
 
 #signInView .dt-button--solid,
 #signUpView .dt-button--solid,
 #mfaChallengeView .dt-button--solid,
-#resetView .dt-button--solid {
+#resetView .dt-button--solid,
+#verifyEmailView .dt-button--solid {
   border-radius: var(--dt-radius-lg);
   min-height: 48px;
   padding: 12px 16px;
@@ -1998,7 +2006,8 @@ h6,
 #signInView .auth-link,
 #signUpView .auth-link,
 #mfaChallengeView .auth-link,
-#resetView .auth-link {
+#resetView .auth-link,
+#verifyEmailView .auth-link {
   font-size: var(--dt-font-size-sm);
   font-weight: var(--dt-font-weight-medium);
   color: var(--dt-color-text-subtle);
@@ -2008,7 +2017,8 @@ h6,
 #signInView .auth-link:hover,
 #signUpView .auth-link:hover,
 #mfaChallengeView .auth-link:hover,
-#resetView .auth-link:hover {
+#resetView .auth-link:hover,
+#verifyEmailView .auth-link:hover {
   color: var(--dt-color-text-default);
 }
 

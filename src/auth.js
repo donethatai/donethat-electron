@@ -49,7 +49,6 @@ const googleSignInReopen = document.getElementById("googleSignInReopen");
 const googleSignInCancel = document.getElementById("googleSignInCancel");
 
 const verifyEmailAddress = document.getElementById("verifyEmailAddress");
-const verifyEmailStatus = document.getElementById("verifyEmailStatus");
 const verifyEmailError = document.getElementById("verifyEmailError");
 const verifyEmailDoneBtn = document.getElementById("verifyEmailDoneBtn");
 const verifyEmailResendBtn = document.getElementById("verifyEmailResendBtn");
@@ -553,11 +552,8 @@ function isAwaitingEmailVerification() {
   return emailVerification !== null;
 }
 
+/** Shows an error under the screen's line (kind 'error'), or clears it (anything else). */
 function setVerifyEmailMessage(kind, text) {
-  if (verifyEmailStatus) {
-    verifyEmailStatus.textContent = kind === 'status' ? text : '';
-    verifyEmailStatus.classList.toggle('hidden', kind !== 'status');
-  }
   if (verifyEmailError) {
     verifyEmailError.textContent = kind === 'error' ? text : '';
     verifyEmailError.classList.toggle('hidden', kind !== 'error');
@@ -708,7 +704,8 @@ async function sendVerificationEmail(trigger) {
   } else {
     logAuthStep('verify-email-sent', { source: trigger });
     logAnalyticsEvent('verification_email_sent', { trigger });
-    setVerifyEmailMessage('status', 'Email sent. Check your inbox.');
+    // The resend countdown already shows it went out; the screen says where to look.
+    setVerifyEmailMessage(null, '');
     // A new email is a fresh reason to watch for the confirmation.
     if (!emailVerification.pollTimer) startEmailVerificationPolling();
   }

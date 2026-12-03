@@ -165,6 +165,7 @@ const validReceiveChannels = [
   'auth:custom-token-for-portal',
   'auth:reauth-result-for-portal',
   'auth:calendar-linked',
+  'auth:worktool-grant',
 
   // Chat
   'chat:receive-messages',
