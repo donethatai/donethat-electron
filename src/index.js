@@ -146,7 +146,8 @@ const pendingPortalBridge = {
   reauthResult: null,
   logout: false,
   reloadAfterLoad: false,
-  logTime: false
+  logTime: false,
+  workToolGrant: null
 };
 
 // Inform main that renderer is ready to receive auth tokens as early as possible
@@ -706,6 +707,8 @@ function flushPendingPortalBridgeActions(view) {
         view.send('auth:reauth-result', action.payload);
       } else if (action.type === 'logTime') {
         view.send('desktop:log-time');
+      } else if (action.type === 'workToolGrant') {
+        view.send('desktop:worktool-grant', action.payload);
       }
     } catch (e) {
       console.error('[PortalSync] Error sending pending bridge action', action.type, e);
@@ -2319,6 +2322,23 @@ ipcRenderer.on('auth:calendar-linked', () => {
       pendingPortalBridge.reloadAfterLoad = true;
     }
   } catch (_) {}
+});
+
+// A work tool sign-in the browser handed over (donethat://worktool): the portal confirms it as
+// the account signed in here, on the page it is showing.
+ipcRenderer.on('auth:worktool-grant', (payload) => {
+  try {
+    if (!payload || !payload.grant || !isAuthenticated()) return;
+    if (getCurrentView() !== 'dashboard') navigateToView('dashboard');
+    const view = ensurePortalActive('worktool-grant');
+    if (view && portalDomReady && isTrustedPortalView(view)) {
+      view.send('desktop:worktool-grant', payload);
+      return;
+    }
+    pendingPortalBridge.workToolGrant = payload;
+  } catch (e) {
+    console.error('[PortalSync] Error handing over a work tool sign-in', e);
+  }
 });
 
 ipcRenderer.on('auth:custom-token-for-portal', (payload) => {

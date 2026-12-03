@@ -161,9 +161,39 @@ function handleAuthServerToken(token, googleTokens, mainWindow, enqueueDeepLinkT
   enqueueDeepLinkToken(token);
 }
 
+/** Grant ids are 32 random bytes in base64url (worksync parkGrant). */
+const WORKTOOL_GRANT_PATTERN = /^[A-Za-z0-9_-]{20,128}$/;
+const WORKTOOL_PROVIDER_PATTERN = /^[a-z0-9_-]{1,40}$/;
+
+/**
+ * Reads a finished work tool sign-in handed over by the browser:
+ * donethat://worktool?grant=<id>&provider=<id>. The browser that finished the tool's sign-in is
+ * often not signed in to DoneThat; this app is, so the portal confirms the grant here instead.
+ *
+ * Safe to take from any link: the backend connects a grant only for the account that started the
+ * flow, so a grant from someone else is refused and used up, never connected to this account.
+ * Nothing else in the link is acted on, and the grant is never logged.
+ *
+ * @returns {{grant: string, provider: string|null}|null} the grant, or null when the URL is not one
+ */
+function parseWorkToolGrantUrl(urlString) {
+  if (!urlString || !urlString.startsWith('donethat://')) return null;
+  try {
+    const url = new URL(urlString);
+    if ((url.hostname || '').toLowerCase() !== 'worktool') return null;
+    const grant = url.searchParams.get('grant') || '';
+    if (!WORKTOOL_GRANT_PATTERN.test(grant)) return null;
+    const provider = url.searchParams.get('provider') || '';
+    return { grant, provider: WORKTOOL_PROVIDER_PATTERN.test(provider) ? provider : null };
+  } catch (_) {
+    return null;
+  }
+}
+
 module.exports = {
   markPortalReauthPending,
   markPortalSigninPending,
   handleDonethatUrl,
   handleAuthServerToken,
+  parseWorkToolGrantUrl,
 };

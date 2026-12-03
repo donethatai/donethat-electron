@@ -32,6 +32,11 @@ function drainPendingPortalBridge(pendingPortalBridge) {
     pendingPortalBridge.reauthResult = null;
   }
 
+  if (pendingPortalBridge.workToolGrant) {
+    actions.push({ type: 'workToolGrant', payload: pendingPortalBridge.workToolGrant });
+    pendingPortalBridge.workToolGrant = null;
+  }
+
   return { actions, suppressGenericTokenSync };
 }
 

@@ -338,12 +338,7 @@
         <div class="auth-container">
           <div class="dt-card dt-card-page">
             <div class="auth-form">
-              <div>
-                <p class="dt-label">Confirm your email address</p>
-                <p id="verifyEmailAddress" class="text-sm font-medium break-all mb-2"></p>
-                <p class="text-sm text-gray-600">Open the link we emailed you.</p>
-              </div>
-              <div id="verifyEmailStatus" class="hidden dt-supporting-text" role="status"></div>
+              <p class="dt-label">Open the link we sent to <span id="verifyEmailAddress" class="break-all"></span>.</p>
               <div id="verifyEmailError" class="hidden text-sm text-red-600" role="alert"></div>
               <div>
                 <button type="button" id="verifyEmailDoneBtn" class="dt-button dt-button--solid dt-button--full">I've confirmed it</button>
@@ -351,7 +346,7 @@
               <div>
                 <button type="button" id="verifyEmailResendBtn" class="dt-button dt-button--secondary dt-button--full">Resend email</button>
               </div>
-              <div class="text-center mt-2">
+              <div class="text-center">
                 <a href="#" id="verifyEmailSignOut" class="auth-link">Use a different account</a>
               </div>
             </div>

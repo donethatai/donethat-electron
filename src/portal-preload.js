@@ -107,6 +107,26 @@ for (const channel of ONBOARDING_REPLY_CHANNELS) {
   });
 }
 
+// Host -> portal: a work tool sign-in the browser handed over, for the portal to confirm as the
+// account signed in here. Kept until the page takes it, so a page still loading when it arrives
+// (the message would find no listener) gets it once it is ready. A grant lives 10 minutes.
+const WORKTOOL_GRANT_TTL_MS = 10 * 60 * 1000;
+let heldWorkToolGrant = null;
+
+function takeWorkToolGrant() {
+  const held = heldWorkToolGrant;
+  heldWorkToolGrant = null;
+  if (!held || Date.now() - held.receivedAt > WORKTOOL_GRANT_TTL_MS) return null;
+  return { grant: held.grant, provider: held.provider };
+}
+
+ipcRenderer.on('desktop:worktool-grant', (_event, payload) => {
+  if (!payload || typeof payload.grant !== 'string') return;
+  heldWorkToolGrant = { grant: payload.grant, provider: payload.provider || null, receivedAt: Date.now() };
+  // The page takes it in answer to this message, or on load if this one found no listener.
+  postDesktopMessage({ source: 'donethat-desktop', type: 'desktop:worktool-grant' });
+});
+
 ipcRenderer.on('auth:reauth-result', (_event, payload) => {
   postDesktopMessage({ source: 'donethat-desktop', type: 'auth:reauth-result', payload: payload || {} });
 });
@@ -137,6 +157,12 @@ contextBridge.exposeInMainWorld('Donethat', {
       ipcRenderer.sendToHost('portal:open-link', url);
     } catch (e) {}
   },
+  /**
+   * The work tool sign-in the browser handed to this app, once: the page confirms it as the
+   * signed-in account. Null when there is none, or it is older than the grant's lifetime.
+   * @returns {{grant: string, provider: string|null}|null}
+   */
+  takeWorkToolGrant,
   host: {
     appVersion: getAppVersion(),
     platform: process.platform,

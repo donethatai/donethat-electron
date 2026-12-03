@@ -55,6 +55,7 @@ const {
   markPortalSigninPending,
   handleDonethatUrl,
   handleAuthServerToken,
+  parseWorkToolGrantUrl,
 } = require('./src-main/auth-routing')
 
 // Suppress Chromium GLib-GObject errors on Linux via command line switches
@@ -417,7 +418,7 @@ if (!gotTheLock) {
 if (true) {
   app.on('second-instance', (event, commandLine, workingDirectory) => {
     const url = commandLine.find(arg => arg.startsWith('donethat://'));
-    if (url) handleDonethatUrl(url);
+    if (url) openDonethatUrl(url);
 
     // Instead of showing a dialog, bring the existing window to foreground
     if (mainWindow) {
@@ -989,6 +990,38 @@ function isExpectedAuthCallback(callbackState, token, googleTokens) {
   }
 
   return false;
+}
+
+// A work tool sign-in the browser handed over (donethat://worktool), waiting for the renderer.
+let pendingWorkToolGrant = null;
+
+/**
+ * Takes a donethat:// link. A work tool grant goes to the portal, which confirms it as the account
+ * signed in here; every other link goes to handleDonethatUrl as before.
+ */
+function openDonethatUrl(urlString) {
+  const workTool = parseWorkToolGrantUrl(urlString);
+  if (!workTool) {
+    handleDonethatUrl(urlString);
+    return;
+  }
+  log.info('[worksync] Work tool sign-in handed over', { provider: workTool.provider });
+  pendingWorkToolGrant = workTool;
+  tryDeliverWorkToolGrant();
+}
+
+function tryDeliverWorkToolGrant() {
+  if (!pendingWorkToolGrant) return;
+  if (!mainWindow || mainWindow.isDestroyed() || !rendererReadyForAuth) return;
+  const payload = pendingWorkToolGrant;
+  pendingWorkToolGrant = null;
+  try {
+    mainWindow.webContents.send('auth:worktool-grant', payload);
+    if (!mainWindow.isVisible()) presentMainWindow();
+    else restoreShowAndFocusMainWindow();
+  } catch (e) {
+    log.warn('Failed to send auth:worktool-grant to renderer:', e);
+  }
 }
 
 function enqueueDeepLinkToken(token) {
@@ -2219,6 +2252,7 @@ app.whenReady().then(async () => {
     try {
       rendererReadyForAuth = true;
       tryDeliverDeepLinkToken();
+      tryDeliverWorkToolGrant();
     } catch (e) {}
   });
 
@@ -2521,12 +2555,12 @@ app.whenReady().then(async () => {
   // Handle custom URL scheme for Google SSO and internal navigation
   app.on('open-url', (event, urlString) => {
     event.preventDefault();
-    handleDonethatUrl(urlString);
+    openDonethatUrl(urlString);
   });
 
   // Handle URL when app is launched with URL (all platforms)
   const argvUrl = process.argv.find(arg => arg.startsWith('donethat://'));
-  if (argvUrl) handleDonethatUrl(argvUrl);
+  if (argvUrl) openDonethatUrl(argvUrl);
 })
 
 ////// OVERLAY IPC //////
