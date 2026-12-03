@@ -985,7 +985,17 @@ function boundBundledOutputSchema(schema) {
   return { ...schema, properties };
 }
 
-async function generateBundled(prompt, schema, deadlineMs) {
+// The small on-device model occasionally gets stuck repeating one word
+// ("Reviewing grant grant grant ...") until the field's character cap ends it.
+const REPEATED_WORD_RUN = /(\b[\p{L}\p{N}]+\b)(?:[\s,.;:-]+\1\b){4,}/iu;
+const BUNDLED_RERUN_TEMPERATURE = 0.7;
+
+function hasRepeatedWordRun(response) {
+  return [response?.ONELINE, response?.DESCRIPTION]
+    .some((text) => typeof text === 'string' && REPEATED_WORD_RUN.test(text));
+}
+
+async function generateBundled(prompt, schema, deadlineMs, temperature) {
   const remainingMs = deadlineMs - Date.now();
   if (remainingMs <= 0) throw createLocalBudgetExceededError();
   try {
@@ -994,7 +1004,8 @@ async function generateBundled(prompt, schema, deadlineMs) {
       schema: boundBundledOutputSchema(schema),
       signal: AbortSignal.timeout(remainingMs),
       timeoutMs: Math.min(remainingMs + BUNDLED_REQUEST_GRACE_MS, BUNDLED_MAX_REQUEST_TIMEOUT_MS),
-      maxTokens: localModel.MAX_OUTPUT_TOKENS
+      maxTokens: localModel.MAX_OUTPUT_TOKENS,
+      ...(typeof temperature === 'number' ? { temperature } : {})
     });
   } catch (error) {
     log.warn(`[local-llm] on-device generation failed (${error?.code || error?.name || 'ERROR'}) with ${Math.max(0, deadlineMs - Date.now())} ms of the cycle budget left`);
@@ -1043,6 +1054,13 @@ async function analyzeWithBundledModel({ screenshots, previousScreenshots, appli
     log.warn(`[local-llm] bundled prompt over the token limit (${prompt.length} chars); rebuilding once with a tighter estimate`);
     ({ prompt, truncatedSections } = buildBundledPrompt(config, inputs, BUNDLED_RETRY_CHARS_PER_TOKEN));
     response = await generateBundled(prompt, config.outputSchema, deadlineMs);
+  }
+  if (hasRepeatedWordRun(response)) {
+    log.warn('[local-llm] bundled caption repeats one word; rerunning once at a higher temperature');
+    response = await generateBundled(prompt, config.outputSchema, deadlineMs, BUNDLED_RERUN_TEMPERATURE);
+    if (hasRepeatedWordRun(response)) {
+      throw createBundledError('INVALID_OUTPUT', bundledFailureMessage('INVALID_OUTPUT'));
+    }
   }
   log.info(`[local-llm] bundled ok in ${Date.now() - startedAt}ms (OCR ${currentImages.length}+${previousImages.length} image(s) in ${ocrMs}ms, screen text ${currentScreenText.length}+${previousScreenText.length} chars, prompt ${prompt.length} chars${truncatedSections.length > 0 ? `, truncated: ${truncatedSections.join(',')}` : ''})`);
 

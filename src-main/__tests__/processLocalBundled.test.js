@@ -358,7 +358,7 @@ describe('on-device prompt budget', () => {
 
 describe('on-device result handling', () => {
   test('returns the structured result, truncates DESCRIPTION and submits only config parameters plus activity', async () => {
-    localModel.generateStructured.mockResolvedValue({ ONELINE: 'Answering mail', DESCRIPTION: 'word '.repeat(400), CATEGORY: 'Communication' });
+    localModel.generateStructured.mockResolvedValue({ ONELINE: 'Answering mail', DESCRIPTION: 'two words '.repeat(200), CATEGORY: 'Communication' });
 
     const result = await processDataLocally('token', [CURRENT_SHOT], cycleInput());
 
@@ -385,6 +385,29 @@ describe('on-device result handling', () => {
     const body = JSON.parse(processRequests()[0][1].body);
     expect(body).not.toHaveProperty('uiText');
     expect(body.parameters).not.toHaveProperty('ui_text');
+  });
+
+  test('reruns once at a higher temperature when the caption repeats one word', async () => {
+    localModel.generateStructured
+      .mockResolvedValueOnce({ ONELINE: `Reviewing ${'grant '.repeat(18)}`.trim(), DESCRIPTION: 'Reviewing grant proposal', CATEGORY: 'Focus work' })
+      .mockResolvedValueOnce({ ONELINE: 'Reviewing grant proposal', DESCRIPTION: 'Grant proposal review', CATEGORY: 'Focus work' });
+
+    const result = await processDataLocally('token', [CURRENT_SHOT], cycleInput());
+
+    expect(result.structured.ONELINE).toBe('Reviewing grant proposal');
+    expect(localModel.generateStructured).toHaveBeenCalledTimes(2);
+    expect(localModel.generateStructured.mock.calls[0][0]).not.toHaveProperty('temperature');
+    expect(localModel.generateStructured.mock.calls[1][0].temperature).toBe(0.7);
+    expect(processRequests()).toHaveLength(1);
+  });
+
+  test('submits nothing when the rerun repeats too', async () => {
+    localModel.generateStructured.mockResolvedValue({ ONELINE: 'Reviewing grant', DESCRIPTION: 'grant, '.repeat(40), CATEGORY: 'Focus work' });
+
+    await expect(processDataLocally('token', [CURRENT_SHOT], cycleInput())).rejects.toThrow('Local Processing');
+
+    expect(localModel.generateStructured).toHaveBeenCalledTimes(2);
+    expect(processRequests()).toHaveLength(0);
   });
 
   test('test mode returns the result without submitting', async () => {
