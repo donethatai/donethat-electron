@@ -1705,12 +1705,17 @@ function hideWebviewError() {
   } catch (_) {}
 }
 
+// True while a new account's setup holds recording (main sends every change).
+let onboardingHeld = false;
+
 function updateDashboardCaptureWarning() {
   const warningEl = document.getElementById('dashboardCaptureWarning');
   const warningText = document.getElementById('dashboardCaptureWarningText');
   if (!warningEl || !warningText) return;
 
-  if (!isCaptureReadinessReady()) {
+  // Nothing records during setup, and its own step asks for these permissions:
+  // a warning above it would only tell a new user they are behind already.
+  if (!isCaptureReadinessReady() || (onboardingHeld === true && !!auth.currentUser)) {
     warningEl.classList.add('hidden');
     return;
   }
@@ -2126,11 +2131,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   const recordingControl = recordingBtn?.closest('.recording-control') || null;
   const finishDayBtn = document.getElementById('generateSummaryBtn');
   const askDonBtn = document.getElementById('openChatBtn');
-  let onboardingHeld = false;
   function setTopbarControlVisible(element, visible) {
     if (element) element.style.display = visible ? '' : 'none';
   }
   function applyOnboardingHoldToTopbar() {
+    // The capture warning follows the hold too: setup asks for those permissions itself.
+    updateDashboardCaptureWarning();
     const visible = !(onboardingHeld === true && !!auth.currentUser);
     if (!visible) toggleRecordingMenu(false);
     const wasHidden = recordingControl?.style.display === 'none';

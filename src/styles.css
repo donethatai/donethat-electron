@@ -1959,6 +1959,11 @@ h6,
   color: var(--dt-color-text-muted);
 }
 
+/* The address moves to its own line whole; it splits only when it is wider than the card. */
+#verifyEmailAddress {
+  overflow-wrap: anywhere;
+}
+
 #signInView .dt-input,
 #signUpView .dt-input,
 #mfaChallengeView .dt-input,

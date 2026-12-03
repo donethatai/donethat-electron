@@ -447,7 +447,7 @@ async function checkAndUpdateAppVersion() {
         version: currentVersion,
         osPlatform: platformInfo?.os_name ?? window.electronAPI?.platform ?? 'unknown',
         osRelease: platformInfo?.os_version ?? 'unknown'
-      });
+      }, { quiet: true });
       localStorage.setItem('lastAppVersion', currentVersion);
     } catch (error) {
       console.error('Error updating app version:', error);
@@ -692,13 +692,15 @@ async function loadUserSettings() {
 }
 
 /**
- * Save user settings to Firebase
+ * Save user settings to Firebase.
+ *
+ * `quiet` is for writes the app makes on its own (version, timezone): the user did not ask
+ * for them, so they neither cover the screen with the spinner nor raise an error banner.
  */
-async function saveUserSettings(type, value) {
+async function saveUserSettings(type, value, { quiet = false } = {}) {
   if (!getAuth().currentUser) return;
 
-  // Show spinner for all settings updates
-  showSpinner();
+  if (!quiet) showSpinner();
 
   try {
     let settingsData = {};
@@ -831,11 +833,10 @@ async function saveUserSettings(type, value) {
       error_message: error.message
     });
     console.error("Error saving settings:", error);
-    showBanner(`Error saving settings: ${error.message}`, { title: 'Settings', sticky: true });
+    if (!quiet) showBanner(`Error saving settings: ${error.message}`, { title: 'Settings', sticky: true });
     throw error; // Re-throw error so UI can react (e.g., revert input)
   } finally {
-    // Hide spinner
-    hideSpinner();
+    if (!quiet) hideSpinner();
   }
 }
 
@@ -1043,7 +1044,7 @@ async function updateSettingsUI(settings, { requestedAt = null, requestedForUid 
       if (systemTimezone) {
         fetchedTimezone = systemTimezone;
         // Save the system timezone to user settings
-        saveUserSettings('timezone', systemTimezone).catch(error => {
+        saveUserSettings('timezone', systemTimezone, { quiet: true }).catch(error => {
           console.error("Error saving system timezone:", error);
         });
         console.log(`No timezone in settings. Adding local timezone: ${systemTimezone}`);
@@ -2029,7 +2030,7 @@ function setupWaylandDetection() {
 function ensureWaylandWindowsSettingPersisted() {
   if (!isWaylandLinuxSession() || waylandWindowsPersistInFlight) return;
   waylandWindowsPersistInFlight = true;
-  saveUserSettings('inputData', { windows: false, __partial: true })
+  saveUserSettings('inputData', { windows: false, __partial: true }, { quiet: true })
     .catch((error) => {
       console.error('Failed to persist Wayland windows disable state:', error);
     })
