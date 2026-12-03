@@ -1,3 +1,8 @@
+## Minimal UI and copy
+Users have average IQ and a TikTok attention span. Things must just work; text overwhelms.
+- No helper sentences, disclaimers, warnings, tips or explanations in the UI unless strictly required. When in doubt, cut it.
+- Fewest words, fewest controls. If something needs explaining, fix the thing instead of adding text.
+
 ## Purpose
 
 This document explains the DoneThat Desktop app to autonomous coding agents. It covers architecture, runtime flows, IPC, build/run, constraints, pitfalls, and safe extension points.
