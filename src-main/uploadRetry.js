@@ -102,7 +102,8 @@ function createUploadRetryQueue({
     }
     prune();
     log.info(`[uploadRetry] Queued failed capture for retry (${queue.length} queued)`);
-    if (!flushing) schedule();
+    // Keep a pending retry deadline; pushing it back on every new failure could starve retries.
+    if (!flushing && !timer) schedule();
     return true;
   }
 

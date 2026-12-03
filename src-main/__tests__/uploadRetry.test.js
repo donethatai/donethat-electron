@@ -65,6 +65,19 @@ describe('upload retry queue', () => {
     expect(retryDelays()).toEqual([120_000])
   })
 
+  test('a new failed capture does not push back a pending retry', async () => {
+    const { queue, timers } = makeQueue({ outcomes: ['retry', 'retry'] })
+    const retryTimers = () => timers.filter((t) => t.delay < 30 * 60 * 1000)
+    queue.enqueue({ timestamp: 1_000_000 }, token('alice'))
+    await queue.flush()
+    await queue.flush()
+    const pending = retryTimers()
+    expect(pending.map((t) => t.delay)).toEqual([120_000])
+    queue.enqueue({ timestamp: 1_000_001 }, token('alice'))
+    queue.enqueue({ timestamp: 1_000_002 }, token('alice'))
+    expect(retryTimers()).toEqual(pending)
+  })
+
   test('drops a capture the server rejects for good', async () => {
     const { queue } = makeQueue({ outcomes: ['drop'] })
     queue.enqueue({ timestamp: 1_000_000 }, token('alice'))
