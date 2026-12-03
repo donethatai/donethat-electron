@@ -2301,6 +2301,9 @@ describe('Workday Ended notification setting', () => {
   }
 
   beforeEach(() => {
+    // Inside work hours, so resume() leaves recording unpaused whatever the CI clock says.
+    jest.useFakeTimers();
+    jest.setSystemTime(createTestDate(2, 16, 0));
     setWorkdaysInStore([1, 2, 3, 4, 5]);
     setWorkhoursInStore('09:00', '17:00');
     mockStore.set('lastSummaryPeriodEnd', Date.now() - 4 * 60 * 60 * 1000);
