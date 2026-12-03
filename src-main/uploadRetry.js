@@ -46,15 +46,36 @@ function createUploadRetryQueue({
 }) {
   const queue = [];
   let timer = null;
+  let expiryTimer = null;
   let flushing = null;
   let failedFlushes = 0;
 
   function prune() {
     const cutoff = now() - maxAgeMs;
-    while (queue.length && queue[0].capturedAt < cutoff) {
-      const dropped = queue.shift();
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (queue[i].capturedAt > cutoff) continue;
+      const [dropped] = queue.splice(i, 1);
       log.warn(`[uploadRetry] Giving up on capture from ${new Date(dropped.capturedAt).toISOString()} after ${dropped.attempts} attempt(s)`);
     }
+    scheduleExpiry();
+  }
+
+  /** Drops expired captures on time, even while a retry is waiting on the network. */
+  function scheduleExpiry() {
+    if (expiryTimer) clearTimer(expiryTimer);
+    expiryTimer = null;
+    if (!queue.length) return;
+    const oldest = Math.min(...queue.map((entry) => entry.capturedAt));
+    expiryTimer = setTimer(() => {
+      expiryTimer = null;
+      prune();
+    }, Math.max(0, oldest + maxAgeMs - now()));
+    expiryTimer?.unref?.();
+  }
+
+  function remove(entry) {
+    const index = queue.indexOf(entry);
+    if (index >= 0) queue.splice(index, 1);
   }
 
   function schedule() {
@@ -79,6 +100,7 @@ function createUploadRetryQueue({
       const dropped = queue.shift();
       log.warn(`[uploadRetry] Queue full; dropping capture from ${new Date(dropped.capturedAt).toISOString()}`);
     }
+    prune();
     log.info(`[uploadRetry] Queued failed capture for retry (${queue.length} queued)`);
     if (!flushing) schedule();
     return true;
@@ -92,7 +114,7 @@ function createUploadRetryQueue({
       const entry = queue[0];
       if (uidFromIdToken(idToken) !== entry.uid) {
         // Another account signed in; its captures must never land there.
-        queue.shift();
+        remove(entry);
         log.warn('[uploadRetry] Dropping queued capture from a different account');
         continue;
       }
@@ -105,7 +127,8 @@ function createUploadRetryQueue({
         outcome = 'retry';
       }
       if (outcome === 'retry') break;
-      queue.shift();
+      // By identity: the queue may have changed while the upload was in flight.
+      remove(entry);
       if (outcome === 'sent') {
         log.info(`[uploadRetry] Sent capture from ${new Date(entry.capturedAt).toISOString()} on attempt ${entry.attempts}`);
       } else {
@@ -132,7 +155,9 @@ function createUploadRetryQueue({
 
   function clear() {
     if (timer) clearTimer(timer);
+    if (expiryTimer) clearTimer(expiryTimer);
     timer = null;
+    expiryTimer = null;
     queue.length = 0;
     failedFlushes = 0;
   }

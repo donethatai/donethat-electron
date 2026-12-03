@@ -55,13 +55,14 @@ describe('upload retry queue', () => {
     const { queue, sent, timers } = makeQueue({ outcomes: ['retry', 'retry'] })
     queue.enqueue({ timestamp: 1_000_000 }, token('alice'))
     queue.enqueue({ timestamp: 1_000_001 }, token('alice'))
-    expect(timers.map((t) => t.delay)).toEqual([30_000])
+    const retryDelays = () => timers.map((t) => t.delay).filter((d) => d < 30 * 60 * 1000)
+    expect(retryDelays()).toEqual([30_000])
     await queue.flush()
     expect(sent).toHaveLength(1)
     expect(queue.size()).toBe(2)
-    expect(timers.map((t) => t.delay)).toEqual([60_000])
+    expect(retryDelays()).toEqual([60_000])
     await queue.flush()
-    expect(timers.map((t) => t.delay)).toEqual([120_000])
+    expect(retryDelays()).toEqual([120_000])
   })
 
   test('drops a capture the server rejects for good', async () => {
@@ -77,6 +78,52 @@ describe('upload retry queue', () => {
     advance(31 * 60 * 1000)
     await queue.flush()
     expect(sent).toHaveLength(0)
+    expect(queue.size()).toBe(0)
+  })
+
+  test('drops a capture at 30 minutes even while its retry is still in flight', async () => {
+    const timers = []
+    let now = 1_000_000
+    let release
+    const queue = createUploadRetryQueue({
+      send: () => new Promise((resolve) => { release = resolve }),
+      getIdToken: () => token('alice'),
+      now: () => now,
+      setTimer: (fn, delay) => { const t = { fn, delay }; timers.push(t); return t },
+      clearTimer: (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1) }
+    })
+    queue.enqueue({ timestamp: now }, token('alice'))
+    const expiry = timers.find((t) => t.delay === 30 * 60 * 1000)
+    expect(expiry).toBeDefined()
+    const flushing = queue.flush()
+    now += 30 * 60 * 1000
+    expiry.fn()
+    expect(queue.size()).toBe(0)
+    release('retry')
+    await flushing
+    expect(queue.size()).toBe(0)
+  })
+
+  test('a capture evicted while the oldest is uploading does not take a later one with it', async () => {
+    const sent = []
+    let release
+    const queue = createUploadRetryQueue({
+      send: (payload) => {
+        sent.push(payload.timestamp)
+        if (payload.timestamp !== 1_000_001) return Promise.resolve('sent')
+        return new Promise((resolve) => { release = resolve })
+      },
+      getIdToken: () => token('alice'),
+      now: () => 1_000_000,
+      setTimer: () => ({}),
+      clearTimer: () => {}
+    })
+    for (let i = 1; i <= 3; i++) queue.enqueue({ timestamp: 1_000_000 + i }, token('alice'))
+    const flushing = queue.flush()
+    queue.enqueue({ timestamp: 1_000_004 }, token('alice'))
+    release('sent')
+    await flushing
+    expect(sent).toEqual([1_000_001, 1_000_002, 1_000_003, 1_000_004])
     expect(queue.size()).toBe(0)
   })
 
