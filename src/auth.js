@@ -1250,8 +1250,9 @@ signInForm.addEventListener("submit", (e) => {
         hideSpinner();
         logAnalyticsEvent('password_reset_email_sent');
         showBanner("Password reset email sent. Check your inbox.", { title: 'Email Sent' });
-        resetView.classList.add("hidden");
-        signInView.classList.remove("hidden");
+        // Through the navigator, so the app knows sign-in is showing again.
+        resetSignInToEmail();
+        navigateToView('signin');
       })
       .catch((error) => {
         hideSpinner();
