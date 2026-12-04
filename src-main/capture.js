@@ -1457,7 +1457,7 @@ function handleCaptureError(error, context, captureErrors = null, stopCapture = 
                     feature === 'screen'
                       ? 'screen recording'
                       : (feature === 'windows'
-                        ? 'accessibility'
+                        ? (process.platform === 'darwin' ? 'screen recording' : 'window access')
                         : (feature === 'microphone'
                           ? 'microphone'
                           : 'system audio'))

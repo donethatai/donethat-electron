@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Setup needs the screen and active applications on every system (no longer only the screen on macOS), except where they cannot be had: set by the organization, blocked by the computer's policy, or active applications on Wayland. The sources state also says while the startup permission checks are still running.
+- Stop asking for the macOS Accessibility permission: active applications and window titles need Screen Recording only, so setup asks for that one permission, the Active applications toggle asks for Screen Recording, and its state follows that grant, also when it changes while the app runs. Anyone who left Active applications on with Screen Recording allowed but Accessibility never granted now starts recording active applications and window titles, as the toggle says; app exclusions now also apply to them on the cloud path. OCR works as before.
 - Send the confirm-your-email and reset-password emails in DoneThat's own email style, through the backend, with links to DoneThat's own confirmation page instead of Firebase's. If the backend cannot send, Firebase's email goes out as before.
 - Open the macOS permission prompt or System Settings as soon as a recording source is switched on, instead of after the setting has been saved to the server; switching on a source that is already on but not allowed no longer saves anything.
 - Stop covering the screen with a spinner when the app saves its own version or timezone (on sign-in, including on the email confirmation screen); only changes you make show it.

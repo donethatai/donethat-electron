@@ -251,6 +251,9 @@ function showLinuxScreenshotSection() {
   }
 }
 
+// The last screen state the windows state was re-read for (macOS only).
+let lastMacScreenPermission = null;
+
 function applyScreenPermissionUpdate(hasPermission, fromStartup = false, source = 'unknown') {
   updateScreenCapturePermission(hasPermission);
 
@@ -269,6 +272,15 @@ function applyScreenPermissionUpdate(hasPermission, fromStartup = false, source 
 
   if (fromStartup) {
     markPermissionLoaded('screen');
+  }
+
+  // On macOS active applications run on the Screen Recording grant too, so a
+  // change here is a change there: re-read the windows state whenever the
+  // screen state changes, however it arrived (request, focus re-check, TCC
+  // reconcile). Only on a change, so repeated broadcasts cost nothing.
+  if (window.electronAPI.platform === 'darwin' && hasPermission !== lastMacScreenPermission) {
+    lastMacScreenPermission = hasPermission;
+    ipcRenderer.send('requestWindowsPermission', false);
   }
 
   emitCaptureStateUpdated();

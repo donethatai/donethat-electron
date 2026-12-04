@@ -18,7 +18,8 @@ jest.mock('../telemetry', () => ({
 }))
 jest.mock('electron', () => ({
   systemPreferences: {
-    isTrustedAccessibilityClient: jest.fn(() => true)
+    getMediaAccessStatus: jest.fn(() => 'granted'),
+    isTrustedAccessibilityClient: jest.fn(() => false)
   },
   ipcMain: {
     on: jest.fn()
@@ -70,6 +71,36 @@ describe('captureWindows timeline sanitization', () => {
       }
     ])
     expect(result[0].displayId).toBeUndefined()
+  })
+})
+
+describe('macOS window access without Accessibility', () => {
+  const { activeWindow } = require('get-windows')
+  const { systemPreferences } = require('electron')
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    captureWindows.__test__.resetState()
+    Object.defineProperty(process, 'platform', { value: 'darwin' })
+  })
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', realPlatform)
+  })
+
+  test('the window check follows Screen Recording and never reads Accessibility', async () => {
+    systemPreferences.getMediaAccessStatus.mockReturnValue('granted')
+    await expect(captureWindows.checkPermissions('test')).resolves.toBe(true)
+    systemPreferences.getMediaAccessStatus.mockReturnValue('denied')
+    await expect(captureWindows.checkPermissions('test')).resolves.toBe(false)
+    expect(systemPreferences.getMediaAccessStatus).toHaveBeenCalledWith('screen')
+    expect(systemPreferences.isTrustedAccessibilityClient).not.toHaveBeenCalled()
+  })
+
+  test('get-windows is told not to require Accessibility', async () => {
+    activeWindow.mockResolvedValueOnce({ id: 1 })
+    await captureWindows.__test__.safeActiveWindow(50)
+    expect(activeWindow).toHaveBeenCalledWith({ accessibilityPermission: false })
   })
 })
 

@@ -1,7 +1,27 @@
 const log = require('electron-log')
 const { activeWindow, openWindows } = require('get-windows')
-const { systemPreferences, ipcMain, shell, app, screen } = require('electron')
+const { systemPreferences, ipcMain, app, screen } = require('electron')
 const { recordPermissionCheck, recordActiveWindowProbeTimeout, recordWindowHelperRun, recordWindowHelperInFlight } = require('./telemetry')
+
+/**
+ * get-windows refuses to run on macOS without Accessibility unless told not to,
+ * yet only uses it to read browser tab URLs, which DoneThat never reads. Window
+ * titles need Screen Recording alone, so Accessibility is never asked for.
+ */
+const GET_WINDOWS_OPTIONS = Object.freeze({ accessibilityPermission: false })
+
+/**
+ * Whether macOS lets this app read window titles: the Screen Recording grant
+ * from the TCC database, the same authority the screen capture check trusts.
+ */
+function hasMacWindowAccess() {
+  try {
+    return systemPreferences.getMediaAccessStatus('screen') === 'granted'
+  } catch (error) {
+    log.warn('[windows] Failed to read macOS screen access status:', error?.message || error)
+    return false
+  }
+}
 
 // Helper to normalize app name
 function normalizeAppName(appName) {
@@ -241,7 +261,7 @@ async function safeActiveWindow(timeoutMs = 300) {
 
   activeWindowProbePromise = (async () => {
     let timeoutId = null
-    const helper = trackWindowHelper('active', () => activeWindow())
+    const helper = trackWindowHelper('active', () => activeWindow(GET_WINDOWS_OPTIONS))
     try {
       const result = await Promise.race([
         helper.promise,
@@ -289,11 +309,10 @@ async function safeActiveWindow(timeoutMs = 300) {
 async function checkPermissions(source = 'runtime') {
   const startedAt = Date.now()
   try {
-    // On macOS, rely on the Accessibility trust state which is stable across focus changes
+    // On macOS, rely on the Screen Recording grant, which is stable across focus
+    // changes, rather than on a probe that can fail transiently.
     if (process.platform === 'darwin') {
-      const isTrusted = systemPreferences.isTrustedAccessibilityClient(false)
-      // If accessibility is trusted, treat permission as granted even if the probe fails transiently
-      if (isTrusted) {
+      if (hasMacWindowAccess()) {
         recordPermissionCheck('windows', source, 'granted', Date.now() - startedAt)
         return true
       }
@@ -314,9 +333,7 @@ async function checkPermissions(source = 'runtime') {
     // Treat probe failures as transient errors unless we know permission is denied
     log.warn('Window tracking permission probe failed (treated as transient):', error)
     recordPermissionCheck('windows', source, 'error', Date.now() - startedAt)
-    return process.platform === 'darwin'
-      ? systemPreferences.isTrustedAccessibilityClient(false)
-      : false
+    return process.platform === 'darwin' ? hasMacWindowAccess() : false
   }
 }
 
@@ -378,7 +395,9 @@ async function startTracking() {
   // First check if we have permission
   const hasPermission = await checkPermissions('start-tracking')
   if (!hasPermission) {
-    const message = 'Permission denied for window tracking. Please grant accessibility permissions in system settings.'
+    const message = process.platform === 'darwin'
+      ? 'Permission denied for window tracking. Please allow Screen Recording in System Settings.'
+      : 'Permission denied for window tracking.'
     log.warn('Failed to start window tracking:', message)
     return false
   }
@@ -908,7 +927,7 @@ async function getAllVisibleWindows() {
     // Enumerate windows on-demand
     let windows = []
     try {
-      windows = await trackWindowHelper('enum', () => openWindows()).promise
+      windows = await trackWindowHelper('enum', () => openWindows(GET_WINDOWS_OPTIONS)).promise
     } catch (error) {
       log.warn(`Error enumerating windows (${classifyWindowHelperError(error)})`)
       
@@ -1015,8 +1034,9 @@ function initWindowsPermissionHandling(mainWindow, stateManager, checkAndAdjustR
       } catch (_) {}
 
       if (process.platform === 'darwin') {
-        // macOS
-        shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility')
+        // macOS: active applications need Screen Recording only, so ask for it
+        // the way the Screen toggle does (the system prompt, else System Settings).
+        ipcMain.emit('requestScreenCapturePermission', event, true)
       } else {
         // Windows/Linux: do not force-open settings.
         return
