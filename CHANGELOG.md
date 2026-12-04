@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Signing out (or deleting the account, or a session ending) empties the sign-in, sign-up, reset and two-factor fields and goes back to the email step (2.6.1). After a sign-in that needed a second factor, the last email and password stayed typed in.
 - Sign in starts with the email (2.6.0): Continue asks the backend (accountSignInMethod) what the address signs in with, then asks for the password, points to Sign in with Google, or goes to creating the account with that address. A wrong password says so under the form instead of a "Sign In Error" banner. If the backend cannot say (offline, an older backend), the password is asked for as before, and "no account or wrong password" shows under the form with a Create an account button. Leaving an auth screen clears its error and keeps the email.
 - Make the text on amber buttons dark, as in the web app (text-on-brand instead of white).
 - Setup needs the screen and active applications on every system (no longer only the screen on macOS), except where they cannot be had: set by the organization, blocked by the computer's policy, or active applications on Wayland. The sources state also says while the startup permission checks are still running.

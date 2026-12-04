@@ -829,6 +829,7 @@ onAuthStateChanged(auth, async (user) => {
     // Reset retry state
     retryCount = 0;
 
+    clearAuthForms();
     hideSpinner();
     navigateToView('signin');
 
@@ -1074,6 +1075,19 @@ function resetSignInToEmail() {
 function setSignUpIntro(visible) {
   const intro = document.getElementById('signUpIntro');
   if (intro) intro.classList.toggle('hidden', !visible);
+}
+
+// Signed out (sign-out, a deleted account, an expired session): the auth
+// screens start empty, never with the last address and password still typed.
+// A sign-in that needed a second factor or went through sign-up never cleared
+// them otherwise.
+function clearAuthForms() {
+  ['signInEmail', 'signInPassword', 'signUpEmail', 'signUpPassword', 'resetEmail', 'mfaCodeInput'].forEach((id) => {
+    const input = document.getElementById(id);
+    if (input) input.value = '';
+  });
+  setSignUpIntro(false);
+  resetSignInToEmail();
 }
 
 ['signInEmail', 'signInPassword'].forEach((id) => {
