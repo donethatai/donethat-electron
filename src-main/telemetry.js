@@ -563,6 +563,14 @@ function consumeCompletedCycleTelemetry() {
   return next
 }
 
+// Sign-out: completed cycles waiting to ride along with the next upload belong
+// to the previous account, so the next account's first upload must not carry them.
+function clearCompletedCycleTelemetry() {
+  if (completedQueue.length === 0) return
+  completedQueue.length = 0
+  markBacklogDirty()
+}
+
 function requeueCompletedCycleTelemetry(telemetry) {
   if (!telemetry || typeof telemetry !== 'object') return
   completedQueue.unshift(telemetry)
@@ -577,6 +585,7 @@ module.exports = {
   endCycle,
   consumeCompletedCycleTelemetry,
   requeueCompletedCycleTelemetry,
+  clearCompletedCycleTelemetry,
   recordCyclePhaseDuration,
   recordLog,
   recordSignal,

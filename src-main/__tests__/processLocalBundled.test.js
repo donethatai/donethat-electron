@@ -168,6 +168,25 @@ describe('config request', () => {
     await __test__.getConfig('token');
     expect(configUrls()).toHaveLength(2);
   });
+
+  function idTokenFor(uid) {
+    return `h.${Buffer.from(JSON.stringify({ user_id: uid })).toString('base64url')}.s`;
+  }
+
+  test('another account never gets the cached prompt', async () => {
+    await __test__.getConfig(idTokenFor('user-a'));
+    await __test__.getConfig(idTokenFor('user-a'));
+    expect(configUrls()).toHaveLength(1);
+    await __test__.getConfig(idTokenFor('user-b'));
+    expect(configUrls()).toHaveLength(2);
+  });
+
+  test('a settings reset drops the cached prompt', async () => {
+    await __test__.getConfig(idTokenFor('user-a'));
+    resetLLMModels();
+    await __test__.getConfig(idTokenFor('user-a'));
+    expect(configUrls()).toHaveLength(2);
+  });
 });
 
 describe('local provider selection', () => {

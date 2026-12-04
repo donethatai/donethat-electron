@@ -32,10 +32,11 @@ function useDstHarness() {
       mainWindow: makeMockWindow(),
       overlayWindow: null
     });
+    // Sign-out puts work hours back to the defaults, so it comes first.
+    ctx.mainStateModule.resetSessionState();
     mockStore.set('userWorkdays', [0, 1, 2, 3, 4, 5, 6]);
     mockStore.set('userWorkhours', { start: '09:00', end: '17:00' });
     ctx.mainStateModule.loadWorkSettings();
-    ctx.mainStateModule.resetSessionState();
   });
 
   afterEach(() => {

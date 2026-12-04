@@ -405,6 +405,10 @@ function stopChatListeners() {
   state.stopMessageListener = null;
   state.currentChatId = null;
   state.recentChats = [];
+  // Don's window keeps what it was last sent: empty it, so the next account
+  // never sees the previous one's conversation or recent chats.
+  try { ipcRenderer.send('chat:set-messages', []); } catch (_) {}
+  try { ipcRenderer.send('chat:recent-chats-updated', []); } catch (_) {}
 }
 
 function setupChatIpcBridge() {

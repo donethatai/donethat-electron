@@ -816,6 +816,7 @@ onAuthStateChanged(auth, async (user) => {
   }
   try {
     // User is signed out
+    const hadCompletedSignIn = completedSignInUid !== null;
     authSessionGeneration++;
     stopEmailVerification();
     signInInFlight = null;
@@ -828,6 +829,15 @@ onAuthStateChanged(auth, async (user) => {
 
     // Reset retry state
     retryCount = 0;
+
+    // A sign-out Firebase did by itself (account deleted or disabled elsewhere,
+    // token revoked) never went through performFullLogout, so main would keep
+    // the account's token and recording. Main's reset is idempotent, so the
+    // explicit sign-out sending it too is harmless.
+    if (hadCompletedSignIn) {
+      resetSummaryState({ signedOut: true });
+      ipcRenderer.send('logout');
+    }
 
     clearAuthForms();
     hideSpinner();
@@ -1085,6 +1095,11 @@ function clearAuthForms() {
   ['signInEmail', 'signInPassword', 'signUpEmail', 'signUpPassword', 'resetEmail', 'mfaCodeInput'].forEach((id) => {
     const input = document.getElementById(id);
     if (input) input.value = '';
+  });
+  // A password shown with the eye button is hidden again for the next person.
+  ['signInPassword', 'signUpPassword'].forEach((id) => {
+    const input = document.getElementById(id);
+    if (input) input.setAttribute('type', 'password');
   });
   setSignUpIntro(false);
   resetSignInToEmail();

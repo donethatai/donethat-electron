@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Start recording a new account when its privacy step in setup is done instead of at the end of setup, with one capture 3 seconds later that shows the next screen (2.6.2). A sign-out, another account or a pause in those 3 seconds cancels it, and Finish does not capture again.
+- Hold recording for an account that just signed in until its settings have loaded (at most 90 seconds, then it records as usual), so a new account on a computer that already allows screen recording no longer records its setup screens.
+- Start recording as soon as screen recording is allowed from setup, without waiting for the next check.
+- Keep each account's data to itself when several people use DoneThat on one computer: after a sign-out the next account no longer gets the previous one's last screenshots, queued uploads or capture telemetry, prompt settings, own LLM keys, endpoint, model or on-device model choice, work days and hours, last summary, save-to-folder setting, Don conversation, Finish Day comment and custom tasks, or pending work tool and Log time requests. Settings your organization set are put back when it stops managing them.
+- Clear the web app's sign-in and stored data in the app on sign-out.
+- Sign the app out when Firebase ends the session by itself (account deleted or disabled elsewhere, sign-in revoked), so it stops recording for that account.
+- Say "Your account was deleted." after deleting your account in the app, instead of only showing the sign-in screen.
+- Hide a password shown with the eye button again after sign-out.
+- Save the app version to every account that signs in on this computer, not only the first one.
 - Signing out (or deleting the account, or a session ending) empties the sign-in, sign-up, reset and two-factor fields and goes back to the email step (2.6.1). After a sign-in that needed a second factor, the last email and password stayed typed in.
 - Sign in starts with the email (2.6.0): Continue asks the backend (accountSignInMethod) what the address signs in with, then asks for the password, points to Sign in with Google, or goes to creating the account with that address. A wrong password says so under the form instead of a "Sign In Error" banner. If the backend cannot say (offline, an older backend), the password is asked for as before, and "no account or wrong password" shows under the form with a Create an account button. Leaving an auth screen clears its error and keeps the email.
 - Make the text on amber buttons dark, as in the web app (text-on-brand instead of white).

@@ -60,7 +60,10 @@ const {
   captureScreenshotDetailed,
   checkScreenCapturePermission,
   getMacScreenAccessStatus,
-  wasMacScreenPermissionAsked
+  wasMacScreenPermissionAsked,
+  getPreviousScreenshots,
+  saveCurrentScreenshot,
+  clearPreviousScreenshots
 } = require('../captureScreenshots')
 
 const minimalScreenSource = {
@@ -72,6 +75,27 @@ const minimalScreenSource = {
     toDataURL: () => 'data:image/png;base64,AA'
   }
 }
+
+describe('previous screenshots belong to one account', () => {
+  afterEach(() => clearPreviousScreenshots())
+
+  test('the same account gets its previous screenshots back', () => {
+    saveCurrentScreenshot([expectedImageDataUrl], 'user-a')
+    expect(getPreviousScreenshots(5, 'user-a').images).toEqual([{ base64Data: expectedImageDataUrl, index: 0 }])
+  })
+
+  test('another account never gets them', () => {
+    saveCurrentScreenshot([expectedImageDataUrl], 'user-a')
+    expect(getPreviousScreenshots(5, 'user-b')).toBeNull()
+    expect(getPreviousScreenshots(5, null)).toBeNull()
+  })
+
+  test('sign-out clears them', () => {
+    saveCurrentScreenshot([expectedImageDataUrl], 'user-a')
+    clearPreviousScreenshots()
+    expect(getPreviousScreenshots(5, 'user-a')).toBeNull()
+  })
+})
 
 describe('captureScreenshot detailed metadata', () => {
   afterAll(() => {
