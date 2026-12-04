@@ -48,10 +48,10 @@ function screenPermission(ctx) {
 function windowsPermission(ctx) {
   if (ctx.platform === 'win32') return 'not-needed';
   if (ctx.platform === 'linux' && ctx.wayland) return 'unavailable';
+  // macOS: window titles need Screen Recording only (no Accessibility), so
+  // active applications are allowed exactly when the screen is.
+  if (ctx.platform === 'darwin') return screenPermission(ctx);
   if (ctx.permissions.windows) return 'granted';
-  // macOS cannot tell a refused Accessibility grant from one never asked for;
-  // asking again raises the prompt or opens System Settings either way.
-  if (ctx.platform === 'darwin') return 'not-determined';
   return ctx.permissionsReady ? 'denied' : 'not-determined';
 }
 
@@ -132,15 +132,31 @@ function buildSourcesState(input = {}) {
 
   const sources = {};
   for (const source of SOURCE_NAMES) {
+    const permission = PERMISSION_BY_SOURCE[source](ctx);
+    const managed = ctx.managedLocks[source] === true;
     sources[source] = {
       enabled: isSourceEnabled(source, ctx),
-      permission: PERMISSION_BY_SOURCE[source](ctx),
-      required: platform === 'darwin' && (source === 'screen' || source === 'windows'),
-      managed: ctx.managedLocks[source] === true
+      permission,
+      required: isRequiredSource(source, permission, managed),
+      managed
     };
   }
 
-  return { platform, wayland: ctx.wayland, sources };
+  // Startup permission checks still running: on Windows and Linux a source not
+  // yet checked reads "not-determined" until they finish.
+  return { platform, wayland: ctx.wayland, checking: !ctx.permissionsReady, sources };
+}
+
+/**
+ * Setup needs the screen and active applications on every system, except
+ * where they cannot be had: the organization sets the source, the computer's
+ * policy blocks it, or the system does not offer it (active applications on
+ * Wayland). The web app shows why for each of those.
+ */
+function isRequiredSource(source, permission, managed) {
+  if (source !== 'screen' && source !== 'windows') return false;
+  if (managed) return false;
+  return permission !== 'unavailable' && permission !== 'restricted';
 }
 
 /**

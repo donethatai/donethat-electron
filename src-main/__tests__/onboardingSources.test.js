@@ -47,18 +47,34 @@ describe('buildSourcesState', () => {
     }
   });
 
-  test('screen and active applications are required on macOS only', () => {
-    const mac = state({ platform: 'darwin' }).sources;
-    expect(mac.screen.required).toBe(true);
-    expect(mac.windows.required).toBe(true);
-    expect(mac.audio.required).toBe(false);
-    expect(mac.systemAudio.required).toBe(false);
-    expect(mac.location.required).toBe(false);
-
-    for (const platform of ['win32', 'linux']) {
+  test('screen and active applications are required on every system', () => {
+    for (const platform of ['darwin', 'win32', 'linux']) {
       const sources = state({ platform }).sources;
-      for (const source of SOURCE_NAMES) expect(sources[source].required).toBe(false);
+      expect(sources.screen.required).toBe(true);
+      expect(sources.windows.required).toBe(true);
+      expect(sources.audio.required).toBe(false);
+      expect(sources.systemAudio.required).toBe(false);
+      expect(sources.location.required).toBe(false);
     }
+  });
+
+  test('except where they cannot be had: organization locks, policy, Wayland', () => {
+    const locked = state({ managedLocks: { ...NO_LOCKS, screen: true, windows: true } }).sources;
+    expect(locked.screen.required).toBe(false);
+    expect(locked.windows.required).toBe(false);
+
+    const policy = state({ osStatus: { screen: 'restricted' } }).sources;
+    expect(policy.screen.required).toBe(false);
+    expect(policy.windows.required).toBe(false);
+
+    const wayland = state({ platform: 'linux', wayland: true }).sources;
+    expect(wayland.screen.required).toBe(true);
+    expect(wayland.windows.required).toBe(false);
+  });
+
+  test('says while the startup permission checks are still running', () => {
+    expect(state({ permissionsReady: false }).checking).toBe(true);
+    expect(state({ permissionsReady: true }).checking).toBe(false);
   });
 
   test('managed follows the organization locks', () => {
@@ -73,6 +89,15 @@ describe('buildSourcesState', () => {
     expect(sources.audio.enabled).toBe(true);
     expect(sources.screen.enabled).toBe(false);
     expect(sources.windows.enabled).toBe(true);
+  });
+
+  test('macOS: active applications follow the Screen Recording grant, not Accessibility', () => {
+    // Accessibility granted (permissions.windows) but no Screen Recording: not allowed.
+    const noScreen = state({ permissions: { windows: true }, osStatus: { screen: 'denied', screenAsked: true } }).sources;
+    expect(noScreen.windows.permission).toBe('denied');
+    // Screen Recording alone is enough.
+    const screenOnly = state({ permissions: { screen: true, windows: false } }).sources;
+    expect(screenOnly.windows.permission).toBe('granted');
   });
 
   test('macOS: granted, not yet asked and refused are told apart', () => {
