@@ -1022,6 +1022,7 @@ function setSignInStepNote(text) {
 
 // Leaving an auth screen takes its error with it.
 function leaveAuthScreen() {
+  signInLookupId += 1;
   setSignInNoMatch(false);
   setSignInStepNote(null);
   try { hideBanner(); } catch (_) {}
@@ -1033,8 +1034,12 @@ function leaveAuthScreen() {
 // not say, which brings back Firebase's "no account or wrong password".
 let signInStep = 'email';
 let signInMethod = null;
+// Which address lookup may still act: leaving the screen, going back to the
+// address or editing it makes a pending answer stale.
+let signInLookupId = 0;
 
 function showSignInStep(step, method = null) {
+  signInLookupId += 1;
   signInStep = step;
   signInMethod = method;
   const asksPassword = step === 'password';
@@ -1074,6 +1079,7 @@ function setSignUpIntro(visible) {
 ['signInEmail', 'signInPassword'].forEach((id) => {
   const input = document.getElementById(id);
   if (input) input.addEventListener('input', () => {
+    if (id === 'signInEmail') signInLookupId += 1;
     setSignInNoMatch(false);
     if (signInStep === 'email') setSignInStepNote(null);
   });
@@ -1099,12 +1105,21 @@ async function continueWithEmail() {
     submit.disabled = true;
     submit.textContent = 'Checking…';
   }
+  const lookupId = ++signInLookupId;
   const method = await lookupSignInMethod(email);
   logAuthStep('sign-in-method', { method: method || 'unknown' });
-  if (submit) {
+  if (submit && signInStep === 'email') {
     submit.disabled = false;
     submit.textContent = 'Continue';
   }
+  // The person moved on while we asked (another screen, another address,
+  // Google sign-in): this answer is no longer theirs to act on.
+  const stale = lookupId !== signInLookupId
+    || getCurrentView() !== 'signin'
+    || googleSignInState !== 'idle'
+    || isAuthenticated()
+    || (emailInput.value || '').trim() !== email;
+  if (stale) return;
   if (method === 'none') {
     // No account yet: create it with this address.
     leaveAuthScreen();
