@@ -1,10 +1,8 @@
 const {
     signInWithEmailAndPassword,
     createUserWithEmailAndPassword,
-    sendPasswordResetEmail,
     onAuthStateChanged,
     signOut,
-    sendEmailVerification,
     signInWithCustomToken,
     getMultiFactorResolver,
     TotpMultiFactorGenerator
@@ -14,6 +12,7 @@ const ipcRenderer = window.electronAPI;
 
 // Import auth instance from firebase.js and analytics functions directly
 const { auth, authPersistenceReady } = require('./firebase.js');
+const { sendVerificationEmailToSelf, sendPasswordReset } = require('./account-emails.js');
 const { logAnalyticsEvent, setAnalyticsUserProperties } = require('./analytics.js');
 const { updateAuthState, isAuthenticated, getCurrentView } = require('./app-state.js');
 const { resetSummaryState } = require('./dashboard.js');
@@ -683,7 +682,7 @@ async function sendVerificationEmail(trigger) {
   updateVerifyEmailResendButton();
   let sendError = null;
   try {
-    await sendEmailVerification(user);
+    await sendVerificationEmailToSelf(user);
   } catch (error) {
     sendError = error;
   }
@@ -879,6 +878,11 @@ function getErrorMessage(error) {
       return 'Password should be at least 6 characters';
     case 'auth/too-many-requests':
       return 'Too many attempts. Please try again later';
+    // From the account email functions (accountSendPasswordResetEmail)
+    case 'functions/resource-exhausted':
+      return 'Too many emails asked for. Try again in an hour';
+    case 'functions/invalid-argument':
+      return 'Please enter a valid email address';
     case 'auth/network-request-failed':
       return 'Network error. Please check your connection';
     // Add additional error cases
@@ -1073,7 +1077,7 @@ signInForm.addEventListener("submit", (e) => {
     const email = document.getElementById("resetEmail").value;
     
     showSpinner();
-    sendPasswordResetEmail(auth, email)
+    sendPasswordReset(email)
       .then(() => {
         // Clear input field
         document.getElementById("resetEmail").value = "";
