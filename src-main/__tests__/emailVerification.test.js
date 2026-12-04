@@ -6,12 +6,33 @@ const {
   canResendVerification,
   resendButtonLabel,
   startsResendCooldown,
+  shouldUseFirebaseEmail,
+  isTooManyEmails,
   shouldAutoSendVerification,
   storedVerificationSentAt,
   withVerificationSentAt,
   shouldKeepPolling,
   verificationSendErrorMessage
 } = require('../../src/email-verification');
+
+describe('who sends the email', () => {
+  test("Firebase's email goes out only when our backend could not send", () => {
+    expect(shouldUseFirebaseEmail({ code: 'functions/not-found' })).toBe(true);
+    expect(shouldUseFirebaseEmail({ code: 'functions/internal' })).toBe(true);
+    expect(shouldUseFirebaseEmail({ code: 'functions/unavailable' })).toBe(true);
+    expect(shouldUseFirebaseEmail({ code: 'functions/resource-exhausted' })).toBe(false);
+    expect(shouldUseFirebaseEmail({ code: 'functions/unauthenticated' })).toBe(false);
+    expect(shouldUseFirebaseEmail(null)).toBe(false);
+  });
+
+  test("too many emails reads the same from the backend and from Firebase", () => {
+    expect(isTooManyEmails({ code: 'functions/resource-exhausted' })).toBe(true);
+    expect(isTooManyEmails({ code: 'auth/too-many-requests' })).toBe(true);
+    expect(isTooManyEmails({ code: 'functions/internal' })).toBe(false);
+    expect(startsResendCooldown({ code: 'functions/resource-exhausted' })).toBe(true);
+    expect(verificationSendErrorMessage({ code: 'functions/resource-exhausted' })).toBe('Too many emails. Try again later.');
+  });
+});
 
 describe('resend cooldown', () => {
   const sentAt = 1_000_000;
