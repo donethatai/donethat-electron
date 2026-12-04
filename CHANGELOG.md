@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sign in starts with the email (2.6.0): Continue asks the backend (accountSignInMethod) what the address signs in with, then asks for the password, points to Sign in with Google, or goes to creating the account with that address. A wrong password says so under the form instead of a "Sign In Error" banner. If the backend cannot say (offline, an older backend), the password is asked for as before, and "no account or wrong password" shows under the form with a Create an account button. Leaving an auth screen clears its error and keeps the email.
+- Make the text on amber buttons dark, as in the web app (text-on-brand instead of white).
 - Setup needs the screen and active applications on every system (no longer only the screen on macOS), except where they cannot be had: set by the organization, blocked by the computer's policy, or active applications on Wayland. The sources state also says while the startup permission checks are still running.
 - Stop asking for the macOS Accessibility permission: active applications and window titles need Screen Recording only, so setup asks for that one permission, the Active applications toggle asks for Screen Recording, and its state follows that grant, also when it changes while the app runs. Anyone who left Active applications on with Screen Recording allowed but Accessibility never granted now starts recording active applications and window titles, as the toggle says; app exclusions now also apply to them on the cloud path. OCR works as before.
 - Send the confirm-your-email and reset-password emails in DoneThat's own email style, through the backend, with links to DoneThat's own confirmation page instead of Firebase's. If the backend cannot send, Firebase's email goes out as before.

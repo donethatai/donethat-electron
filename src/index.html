@@ -234,7 +234,10 @@
               </div>
             </div>
 
-            <form id="signInForm" class="auth-form" autocomplete="on">
+            <!-- Email first: Continue asks the backend what this address signs in
+                 with, then shows the password (an account), the Google hint (an
+                 account made with Google), or the sign-up screen (no account). -->
+            <form id="signInForm" class="auth-form" autocomplete="on" data-step="email">
               <div>
                 <label for="signInEmail" class="dt-label">
                   Email address
@@ -248,7 +251,7 @@
                   class="dt-input"
                 />
               </div>
-              <div>
+              <div id="signInPasswordField" class="hidden">
                 <label for="signInPassword" class="dt-label">
                   Password
                 </label>
@@ -259,6 +262,7 @@
                     name="password"
                     autocomplete="current-password"
                     required
+                    disabled
                     class="dt-input dt-input--with-trailing-action"
                   />
                   <button type="button" id="toggleSignInPasswordBtn" class="dt-button dt-button--ghost dt-button--icon dt-button--small dt-inline-icon-button cursor-pointer" aria-label="Toggle password visibility">
@@ -266,19 +270,30 @@
                   </button>
                 </div>
               </div>
+              <p id="signInStepNote" class="auth-step-note hidden" role="status"></p>
               <div>
                 <button
                   type="submit"
+                  id="signInSubmit"
                   class="dt-button dt-button--solid dt-button--full"
                 >
-                  Log in
+                  Continue
+                </button>
+              </div>
+              <!-- Only when the backend could not say what the address signs in
+                   with: Firebase answers "no account" and "wrong password"
+                   alike, so both get one line and the way to either. -->
+              <div id="signInNoMatch" class="auth-no-match hidden" role="alert">
+                <p>No account with this email, or the password is wrong.</p>
+                <button type="button" id="signInCreateAccount" class="dt-button dt-button--secondary dt-button--full">
+                  Create an account
                 </button>
               </div>
               <div class="flex items-center justify-between">
-                <a href="#" id="showSignUp" class="auth-link">
-                  Sign up
+                <a href="#" id="signInChangeEmail" class="auth-link hidden">
+                  Use a different email
                 </a>
-                <a href="#" id="showResetPassword" class="auth-link">
+                <a href="#" id="showResetPassword" class="auth-link ml-auto">
                   Reset password
                 </a>
               </div>
@@ -365,6 +380,7 @@
         <div class="auth-container">
           <div class="dt-card dt-card-page">
             <form id="signUpForm" class="auth-form" autocomplete="on">
+              <p id="signUpIntro" class="auth-step-note">No account for this email yet. Choose a password to create one.</p>
               <div>
                 <label for="signUpEmail" class="dt-label">
                   Email address
@@ -405,7 +421,7 @@
                 </button>
               </div>
               <div class="text-center mt-2">
-                <a href="#" id="backToSignIn" class="auth-link">Back to Sign In</a>
+                <a href="#" id="backToSignIn" class="auth-link">Use a different email</a>
               </div>
             </form>
           </div>

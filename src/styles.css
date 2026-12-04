@@ -340,17 +340,19 @@ h6,
    --secondary = grey/neutral outline (webapp variant "secondary")
    --ghost     = text-only brand (webapp "ghost") */
 
+/* Text on the amber fill takes its paired token, dark in both themes, as the
+   web app's buttons do. */
 .dt-button--solid {
   background: var(--dt-color-brand-primary);
   border-color: var(--dt-color-brand-primary);
-  color: var(--dt-color-text-inverse);
+  color: var(--dt-color-text-on-brand);
   font-weight: var(--dt-font-weight-medium);
 }
 
 .dt-button--solid:hover:not(:disabled) {
   background: var(--dt-color-brand-primary-hover);
   border-color: var(--dt-color-brand-primary-hover);
-  color: var(--dt-color-text-inverse);
+  color: var(--dt-color-text-on-brand);
 }
 
 .dt-button--primary {
@@ -2006,6 +2008,21 @@ h6,
   min-height: 48px;
   padding: 12px 16px;
   font-weight: var(--dt-font-weight-medium);
+}
+
+#signInView .auth-step-note,
+#signUpView .auth-step-note {
+  font-size: var(--dt-font-size-sm);
+  color: var(--dt-color-text-default);
+}
+
+#signInView .auth-no-match {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--dt-font-size-sm);
+  color: var(--dt-color-text-default);
+  text-align: center;
 }
 
 #signInView .auth-link,

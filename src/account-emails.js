@@ -11,6 +11,23 @@ const { shouldUseFirebaseEmail } = require('./email-verification.js');
 
 const sendVerificationFn = httpsCallable(functions, 'accountSendVerificationEmail');
 const sendPasswordResetFn = httpsCallable(functions, 'accountSendPasswordResetEmail');
+const signInMethodFn = httpsCallable(functions, 'accountSignInMethod');
+
+const SIGN_IN_METHODS = new Set(['password', 'google', 'none']);
+
+// What an address signs in with, for the email-first sign-in: 'password',
+// 'google' or 'none' (no account yet). null when the backend could not say
+// (offline, too many tries, a backend without the function), and sign-in then
+// asks for the password as before.
+async function lookupSignInMethod(email) {
+  try {
+    const result = await signInMethodFn({ email });
+    const method = result && result.data ? result.data.method : null;
+    return SIGN_IN_METHODS.has(method) ? method : null;
+  } catch (_) {
+    return null;
+  }
+}
 
 // Emails the signed-in user a link that confirms their address.
 async function sendVerificationEmailToSelf(user) {
@@ -33,4 +50,4 @@ async function sendPasswordReset(email) {
   }
 }
 
-module.exports = { sendVerificationEmailToSelf, sendPasswordReset };
+module.exports = { sendVerificationEmailToSelf, sendPasswordReset, lookupSignInMethod };

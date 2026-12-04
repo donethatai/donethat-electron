@@ -12,7 +12,7 @@ const ipcRenderer = window.electronAPI;
 
 // Import auth instance from firebase.js and analytics functions directly
 const { auth, authPersistenceReady } = require('./firebase.js');
-const { sendVerificationEmailToSelf, sendPasswordReset } = require('./account-emails.js');
+const { sendVerificationEmailToSelf, sendPasswordReset, lookupSignInMethod } = require('./account-emails.js');
 const { logAnalyticsEvent, setAnalyticsUserProperties } = require('./analytics.js');
 const { updateAuthState, isAuthenticated, getCurrentView } = require('./app-state.js');
 const { resetSummaryState } = require('./dashboard.js');
@@ -60,7 +60,6 @@ const GOOGLE_SIGN_IN_LABELS = {
 };
 let googleSignInState = 'idle';
 
-const showSignUp = document.getElementById("showSignUp");
 const backToSignIn = document.getElementById("backToSignIn");
 
 const showResetPassword = document.getElementById("showResetPassword");
@@ -990,12 +989,156 @@ function cancelMfa() {
   if (typeof navigateToView === 'function') navigateToView('signin');
 }
 
+// Firebase (with email enumeration protection) answers "no account with this
+// email" and "wrong password" with the same code, so a new user who types on the
+// sign-in screen first gets this. It is shown under the form with the way out,
+// not as an error banner.
+const NO_MATCH_CODES = new Set([
+  'auth/invalid-credential',
+  'auth/invalid-login-credentials',
+  'auth/user-not-found',
+  'auth/wrong-password'
+]);
+
+function setSignInNoMatch(visible) {
+  const note = document.getElementById('signInNoMatch');
+  if (note) note.classList.toggle('hidden', !visible);
+}
+
+// The address typed on one auth screen follows to the next, unless that one
+// already has its own.
+function carryEmail(fromId, toId) {
+  const from = document.getElementById(fromId);
+  const to = document.getElementById(toId);
+  if (from && to && from.value && !to.value) to.value = from.value;
+}
+
+function setSignInStepNote(text) {
+  const note = document.getElementById('signInStepNote');
+  if (!note) return;
+  note.textContent = text || '';
+  note.classList.toggle('hidden', !text);
+}
+
+// Leaving an auth screen takes its error with it.
+function leaveAuthScreen() {
+  setSignInNoMatch(false);
+  setSignInStepNote(null);
+  try { hideBanner(); } catch (_) {}
+}
+
+// Email-first sign-in. 'email': only the address, and Continue. 'password':
+// the address is fixed and the password asked for. `signInMethod` is what the
+// backend said the address signs in with ('password'), or null when it could
+// not say, which brings back Firebase's "no account or wrong password".
+let signInStep = 'email';
+let signInMethod = null;
+
+function showSignInStep(step, method = null) {
+  signInStep = step;
+  signInMethod = method;
+  const asksPassword = step === 'password';
+  const emailInput = document.getElementById('signInEmail');
+  const passwordInput = document.getElementById('signInPassword');
+  const passwordField = document.getElementById('signInPasswordField');
+  const submit = document.getElementById('signInSubmit');
+  const changeEmail = document.getElementById('signInChangeEmail');
+  signInForm.dataset.step = step;
+  if (passwordField) passwordField.classList.toggle('hidden', !asksPassword);
+  // A hidden required field would block the form: disabled, it is skipped.
+  if (passwordInput) {
+    passwordInput.disabled = !asksPassword;
+    if (!asksPassword) passwordInput.value = '';
+  }
+  if (emailInput) emailInput.readOnly = asksPassword;
+  if (submit) {
+    submit.disabled = false;
+    submit.textContent = asksPassword ? 'Log in' : 'Continue';
+  }
+  if (changeEmail) changeEmail.classList.toggle('hidden', !asksPassword);
+  setSignInNoMatch(false);
+  setSignInStepNote(null);
+}
+
+// Back to the address alone, keeping what was typed.
+function resetSignInToEmail() {
+  showSignInStep('email');
+}
+
+// "No account for this email yet": only when the backend said so.
+function setSignUpIntro(visible) {
+  const intro = document.getElementById('signUpIntro');
+  if (intro) intro.classList.toggle('hidden', !visible);
+}
+
+['signInEmail', 'signInPassword'].forEach((id) => {
+  const input = document.getElementById(id);
+  if (input) input.addEventListener('input', () => {
+    setSignInNoMatch(false);
+    if (signInStep === 'email') setSignInStepNote(null);
+  });
+});
+
+const signInChangeEmail = document.getElementById('signInChangeEmail');
+if (signInChangeEmail) {
+  signInChangeEmail.addEventListener('click', (e) => {
+    e.preventDefault();
+    resetSignInToEmail();
+    const emailInput = document.getElementById('signInEmail');
+    if (emailInput) emailInput.focus();
+  });
+}
+
+// Continue on the address: what comes next depends on what it signs in with.
+async function continueWithEmail() {
+  const emailInput = document.getElementById('signInEmail');
+  const email = (emailInput.value || '').trim();
+  if (!email) return;
+  const submit = document.getElementById('signInSubmit');
+  if (submit) {
+    submit.disabled = true;
+    submit.textContent = 'Checking…';
+  }
+  const method = await lookupSignInMethod(email);
+  logAuthStep('sign-in-method', { method: method || 'unknown' });
+  if (submit) {
+    submit.disabled = false;
+    submit.textContent = 'Continue';
+  }
+  if (method === 'none') {
+    // No account yet: create it with this address.
+    leaveAuthScreen();
+    setSignUpIntro(true);
+    document.getElementById('signUpEmail').value = email;
+    document.getElementById('signUpPassword').value = '';
+    navigateToView('signup');
+    const password = document.getElementById('signUpPassword');
+    if (password) password.focus();
+    return;
+  }
+  if (method === 'google') {
+    setSignInStepNote('This email signs in with Google. Use Sign in with Google above.');
+    const google = document.getElementById('googleSignInBtn');
+    if (google) google.focus();
+    return;
+  }
+  showSignInStep('password', method);
+  const password = document.getElementById('signInPassword');
+  if (password) password.focus();
+}
+
 // Handle sign-in form submission
 signInForm.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (signInStep === 'email') {
+      void continueWithEmail();
+      return;
+    }
     const email = document.getElementById("signInEmail").value;
     const password = document.getElementById("signInPassword").value;
-    
+
+    setSignInNoMatch(false);
+    setSignInStepNote(null);
     showSpinner();
     logAuthStep('sign-in-started', { method: 'password', online: isOnline() });
     armSignInWatchdog('password');
@@ -1005,6 +1148,8 @@ signInForm.addEventListener("submit", (e) => {
         setTimeout(() => {
           document.getElementById("signInEmail").value = "";
           document.getElementById("signInPassword").value = "";
+          // The next sign-in (after a sign-out) starts from the address again.
+          resetSignInToEmail();
         }, 1000);
         logAuthStep('sign-in-resolved', { method: 'password' });
         return completeSignIn(userCredential.user, 'password');
@@ -1021,6 +1166,12 @@ signInForm.addEventListener("submit", (e) => {
           error_code: error.code,
           error_message: error.message
         });
+        if (NO_MATCH_CODES.has(error.code)) {
+          // The backend said this address has a password: it is the password.
+          if (signInMethod === 'password') setSignInStepNote('Wrong password. Try again, or reset it below.');
+          else setSignInNoMatch(true);
+          return;
+        }
         showBanner(getErrorMessage(error), { title: 'Sign In Error', sticky: true });
       });
   });
@@ -1097,21 +1248,38 @@ signInForm.addEventListener("submit", (e) => {
       });
   });
   
-  // Toggle to show the sign-up view
-  showSignUp.addEventListener("click", (e) => {
-    e.preventDefault();
-    navigateToView('signup');
-  });
-  
-  // Toggle to go back to the sign-in view from the sign-up view
+  // From "no account, or wrong password" (the backend could not say which):
+  // sign up with exactly what was typed, so one more click creates the account.
+  const signInCreateAccount = document.getElementById('signInCreateAccount');
+  if (signInCreateAccount) {
+    signInCreateAccount.addEventListener('click', (e) => {
+      e.preventDefault();
+      leaveAuthScreen();
+      document.getElementById('signUpEmail').value = document.getElementById('signInEmail').value;
+      document.getElementById('signUpPassword').value = document.getElementById('signInPassword').value;
+      setSignUpIntro(false);
+      navigateToView('signup');
+      const submit = signUpForm.querySelector('button[type="submit"]');
+      if (submit) submit.focus();
+    });
+  }
+
+  // "Use a different email" on the sign-up screen: back to the address.
   backToSignIn.addEventListener("click", (e) => {
     e.preventDefault();
+    leaveAuthScreen();
+    const signInEmail = document.getElementById('signInEmail');
+    signInEmail.value = document.getElementById('signUpEmail').value;
+    resetSignInToEmail();
     navigateToView('signin');
+    signInEmail.focus();
   });
-  
+
   // Toggle to show the password reset view
   showResetPassword.addEventListener("click", (e) => {
     e.preventDefault();
+    leaveAuthScreen();
+    carryEmail('signInEmail', 'resetEmail');
     navigateToView('reset');
   });
 
@@ -1250,6 +1418,7 @@ signInForm.addEventListener("submit", (e) => {
   // Toggle to go back to the sign-in view from the password reset view
   backToSignInFromReset.addEventListener("click", (e) => {
     e.preventDefault();
+    leaveAuthScreen();
     navigateToView('signin');
   });
   
