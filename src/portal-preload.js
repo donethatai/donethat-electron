@@ -194,7 +194,10 @@ contextBridge.exposeInMainWorld('__electronIpcRenderer', {
 contextBridge.exposeInMainWorld('__realIpcRenderer', {
   send: (channel, ...args) => {
     if (channel === 'auth:logout') {
-      ipcRenderer.sendToHost('auth:logout');
+      // Only the reason travels (e.g. 'account-deleted'), nothing else the page passes.
+      const reason = args[0] && typeof args[0].reason === 'string' ? args[0].reason : null;
+      if (reason) ipcRenderer.sendToHost('auth:logout', { reason });
+      else ipcRenderer.sendToHost('auth:logout');
     } else {
       console.warn(`Blocked unauthorized IPC send from portal: ${channel}`);
     }

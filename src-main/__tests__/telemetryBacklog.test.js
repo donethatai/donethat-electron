@@ -36,6 +36,18 @@ afterEach(() => {
 })
 
 describe('telemetry backlog persistence', () => {
+  test('sign-out drops completed cycles waiting for the next upload, also from disk', () => {
+    const t = loadTelemetryModule()
+    t.beginCycle({ captureIntervalMin: 5 })
+    t.endCycle({ status: 'send_failed' })
+
+    t.clearCompletedCycleTelemetry()
+
+    expect(t.consumeCompletedCycleTelemetry()).toBeNull()
+    t.flushTelemetryForShutdown()
+    expect(readBacklog().queue).toEqual([])
+  })
+
   test('an unflushed session leaves its queue and tail on disk', () => {
     const t = loadTelemetryModule()
 

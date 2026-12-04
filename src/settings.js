@@ -435,20 +435,30 @@ function refreshCaptureDependentVisibility() {
 
 
 
-// Function to check and update app version
-async function checkAndUpdateAppVersion() {
+// Function to check and update app version. Remembered per account: every
+// account that signs in on this computer gets settings.app written once per version.
+async function checkAndUpdateAppVersion(userId) {
+  if (!userId) return;
   const currentVersion = packageInfo.version;
-  const lastVersion = localStorage.getItem('lastAppVersion');
-  
+  const storageKey = `lastAppVersion:${userId}`;
+  let lastVersion = null;
+  try {
+    lastVersion = localStorage.getItem(storageKey);
+    // The per-computer marker of earlier builds says nothing about this account.
+    localStorage.removeItem('lastAppVersion');
+  } catch (_) {}
+
   if (lastVersion !== currentVersion) {
     try {
       const platformInfo = await ipcRenderer.invoke('get-platform-info');
+      // Signed out or switched account meanwhile: the save would go to someone else.
+      if (getAuth().currentUser?.uid !== userId) return;
       await saveUserSettings('app', {
         version: currentVersion,
         osPlatform: platformInfo?.os_name ?? window.electronAPI?.platform ?? 'unknown',
         osRelease: platformInfo?.os_version ?? 'unknown'
       }, { quiet: true });
-      localStorage.setItem('lastAppVersion', currentVersion);
+      localStorage.setItem(storageKey, currentVersion);
     } catch (error) {
       console.error('Error updating app version:', error);
     }
@@ -467,14 +477,14 @@ function initializeSettings(onSettingsUpdate, showBlockingSpinner, hideBlockingS
   if (auth.currentUser) {
     const userId = auth.currentUser.uid;
     setupSettingsListener(userId);
-    checkAndUpdateAppVersion();
+    checkAndUpdateAppVersion(userId);
   } else {
     // Add auth state listener
     auth.onAuthStateChanged((user) => {
       if (user) {
         const userId = user.uid;
         setupSettingsListener(userId);
-        checkAndUpdateAppVersion();
+        checkAndUpdateAppVersion(userId);
       } else {
         stopSettingsListener();
       }

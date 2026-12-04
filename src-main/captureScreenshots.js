@@ -142,9 +142,11 @@ function runLinuxScreenshotCommand(commandTemplate, outputPath) {
   return callerResult
 }
 
-// Store the last captured screenshots for next upload
+// Store the last captured screenshots for next upload, with the account they
+// were captured for: another account's next capture must never carry them.
 let lastScreenshots = null
 let lastScreenshotTimestamp = null
+let lastScreenshotUid = null
 
 // Scale factor for previous screenshot (50% = 0.5)
 const PREVIOUS_SCREENSHOT_SCALE_FACTOR = 0.5
@@ -300,12 +302,16 @@ function scaleScreenshotToPreviousSize(dataUrl) {
 }
 
 // Function to get the previous screenshots scaled down to the configured scale factor
-// Only returns them if they're less than 1.5x the capture interval old
-function getPreviousScreenshots(captureIntervalMinutes = null) {
+// Only returns them if they're less than 1.5x the capture interval old and were
+// captured for the same account (`uid`, from the cycle's token).
+function getPreviousScreenshots(captureIntervalMinutes = null, uid = null) {
   if (!lastScreenshots || !lastScreenshotTimestamp || !captureIntervalMinutes) {
     return null
   }
-  
+  if ((uid || null) !== lastScreenshotUid) {
+    return null
+  }
+
   const now = Date.now()
   const screenshotAge = now - lastScreenshotTimestamp
   const maxAge = captureIntervalMinutes * 60 * 1000 * PREVIOUS_SCREENSHOT_MAX_AGE_FACTOR
@@ -329,12 +335,20 @@ function getPreviousScreenshots(captureIntervalMinutes = null) {
 }
 
 // Function to save the current screenshots for next upload
-function saveCurrentScreenshot(screenshots) {
+function saveCurrentScreenshot(screenshots, uid = null) {
   const validScreenshots = filterValidScreenshots(screenshots, 'current-capture')
   if (validScreenshots.length > 0) {
     lastScreenshots = validScreenshots
     lastScreenshotTimestamp = Date.now()
+    lastScreenshotUid = uid || null
   }
+}
+
+// Sign-out: nothing captured for the previous account is kept.
+function clearPreviousScreenshots() {
+  lastScreenshots = null
+  lastScreenshotTimestamp = null
+  lastScreenshotUid = null
 }
 
 
@@ -808,6 +822,9 @@ function initScreenCapturePermissionHandling(mainWindow, stateManager, checkAndA
             source: 'request'
           });
         }
+        // Granted while a recording waited for it (the setup flow's sources
+        // step after its privacy step): start now, not at the next heartbeat.
+        if (checkAndAdjustRecording) checkAndAdjustRecording('screen-permission-request');
         return;
       }
     } catch (_) {}
@@ -975,6 +992,7 @@ module.exports = {
   wasMacScreenPermissionAsked,
   getPreviousScreenshots,
   saveCurrentScreenshot,
+  clearPreviousScreenshots,
   scaleScreenshotToPreviousSize,
   PREVIOUS_SCREENSHOT_SCALE_FACTOR,
   initScreenCapturePermissionHandling,

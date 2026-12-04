@@ -49,7 +49,10 @@ describe('Finish Day in the dashboard', () => {
       summaryCancelBtn: fakeElement(),
       summaryCloseBtn: fakeElement(),
       summarySubmitBtn: fakeElement(),
-      summaryCommentInput: fakeElement()
+      summaryCommentInput: fakeElement(),
+      summaryCustomInput: fakeElement(),
+      summaryCustomTimeInput: fakeElement(),
+      summaryAddCustomBtn: fakeElement()
     };
     elements.summaryOverlay.classes.add('hidden');
     global.window = {
@@ -282,6 +285,33 @@ describe('Finish Day in the dashboard', () => {
     await flush();
     expect(sent).toEqual([]);
     expect(banners).toEqual([]);
+  });
+
+  const typeIntoReview = () => {
+    elements.summaryCommentInput.value = 'a comment';
+    elements.summaryCustomInput.value = 'a custom task';
+    elements.summaryCustomTimeInput.value = '1.5';
+  };
+  const reviewInputs = () => [
+    elements.summaryCommentInput.value,
+    elements.summaryCustomInput.value,
+    elements.summaryCustomTimeInput.value
+  ];
+
+  test('sign-out empties the review\'s comment and custom task fields', async () => {
+    click();
+    drafts[0].resolve(draft);
+    await flush();
+    typeIntoReview();
+    dashboard.resetSummaryState({ signedOut: true });
+    expect(reviewInputs()).toEqual(['', '', '']);
+  });
+
+  test('a new run starts with empty comment and custom task fields', async () => {
+    typeIntoReview();
+    click();
+    expect(reviewInputs()).toEqual(['', '', '']);
+    expect(elements.summaryAddCustomBtn.disabled).toBe(true);
   });
 
   test('a new run after an ended one works normally', async () => {

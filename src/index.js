@@ -893,11 +893,18 @@ function attachPortalViewListeners(view) {
   view.addEventListener('ipc-message', async (event) => {
     if (!isActivePortalView()) return;
     if (event.channel === 'portal:logout' || event.channel === 'auth:logout') {
+      // The web app says why when it is not a plain sign-out; older ones send nothing.
+      const reason = event.args && event.args[0] && typeof event.args[0].reason === 'string'
+        ? event.args[0].reason
+        : null;
       try {
         const { performFullLogout } = require('./auth.js');
         await performFullLogout();
       } catch (e) {
         console.error('Error during portal-initiated logout:', e);
+      }
+      if (reason === 'account-deleted') {
+        showBanner('Your account was deleted.', { id: 'account-deleted', noFocus: true });
       }
     } else if (event.channel === 'portal:open-link') {
       const url = event.args[0];
@@ -2206,11 +2213,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 // Keep portal session in sync with desktop auth
+let portalAuthHadUser = false;
 onAuthStateChanged(auth, async (user) => {
   if (!user) {
     pendingPortalBridge.logout = true;
     pendingPortalBridge.customToken = null;
     pendingPortalBridge.reauthResult = null;
+    // Requests made for the signed-out account must not reach the next one.
+    pendingPortalBridge.workToolGrant = null;
+    pendingPortalBridge.logTime = false;
+    // A grant that arrived before the saved session was restored still waits
+    // through the first "signed out" at launch; after a real sign-out it goes.
+    if (portalAuthHadUser) workToolGrantAwaitingSignIn = null;
+    portalAuthHadUser = false;
     if (portalView && portalDomReady) {
       try { portalView.send('auth:logout'); } catch (e) { console.error('[PortalSync] Error sending logout', e); }
       pendingPortalBridge.logout = false;
@@ -2218,6 +2233,7 @@ onAuthStateChanged(auth, async (user) => {
     resetPortalAuthSyncState();
     return;
   }
+  portalAuthHadUser = true;
 
   if (!portalView || !portalDomReady) return;
   if (user) {

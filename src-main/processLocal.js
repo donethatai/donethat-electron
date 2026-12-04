@@ -3,6 +3,7 @@ const { getGeminiApiKey, getLocalProcessingState, getOpenAICompatibleConfig, get
 const { recordLocalQuotaCooldownSkip, recordLocalBudgetExceeded } = require('./telemetry');
 const localModel = require('./localModel');
 const ocr = require('./ocrScreenshots');
+const { uidFromIdToken } = require('./onboardingHold');
 
 // Firebase URLs for config and processing
 const FIREBASE_CONFIG_URL = 'https://europe-west1-donethat.cloudfunctions.net/inputConfig';
@@ -19,8 +20,9 @@ let configCache = {
 let llmModels = null;
 // Model ids parallel to llmModels, for logs (the structured-output wrappers hide them)
 let llmModelNames = null;
-// latest config snapshot for downstream use
+// latest config snapshot for downstream use, and the account it was fetched for
 let latestConfig = null;
+let latestConfigUid = null;
 // Local provider: 'bundled', 'gemini' or 'openai'
 let localProvider = null;
 let skipGeminiOnceAfterQuota = false;
@@ -474,7 +476,9 @@ function buildConfigUrl({ provider, model }) {
 async function getConfig(idToken) {
   const now = Date.now();
   const clientModel = await describeClientModel();
-  const cacheKey = `${clientModel.provider || ''}|${clientModel.model || ''}`;
+  // Per account too: the prompt and inputs are the signed-in account's.
+  const uid = uidFromIdToken(idToken) || '';
+  const cacheKey = `${uid}|${clientModel.provider || ''}|${clientModel.model || ''}`;
 
   // Return cached config if still valid and fetched for the same provider and model
   if (configCache.data && configCache.key === cacheKey && (now - configCache.lastFetch) < configCache.fetchInterval) {
@@ -519,12 +523,19 @@ async function getConfig(idToken) {
     configCache.lastFetch = now;
     configCache.key = cacheKey;
     latestConfig = config;
+    latestConfigUid = uid;
 
     return config;
   } catch (error) {
     log.error('Error fetching config:', error);
     throw error;
   }
+}
+
+// The latest config if it was fetched for this token's account, else a fetch.
+async function configForAccount(idToken) {
+  if (latestConfig && latestConfigUid === (uidFromIdToken(idToken) || '')) return latestConfig;
+  return getConfig(idToken);
 }
 
 
@@ -1100,7 +1111,7 @@ async function analyzeScreenshots(screenshots, previousScreenshots, activity, au
     const provider = localProvider || await getLocalProvider() || 'gemini';
     
     // Ensure we have up-to-date config
-    const config = latestConfig || await getConfig(idToken);
+    const config = await configForAccount(idToken);
     // Build content blocks using spec with correct provider format
     const blocks = buildBlocks(config, validScreenshots, previousScreenshots, activity, audioCycle, idleTime, provider);
 
@@ -1338,7 +1349,7 @@ async function processDataLocally(idToken, screenshots, inputData, testMode = fa
     }
 
     // Build parameters to send (based on config.parameters)
-    const config = latestConfig || await getConfig(idToken);
+    const config = await configForAccount(idToken);
     const baseParams = config.parameters || {};
     const paramsToSend = {
       ...baseParams,
@@ -1393,6 +1404,11 @@ module.exports = {
     llmModels = null;
     llmModelNames = null;
     localProvider = null;
+    configCache.data = null;
+    configCache.lastFetch = 0;
+    configCache.key = null;
+    latestConfig = null;
+    latestConfigUid = null;
     resetBundledUnavailableStreak();
   },
   __test__: {
@@ -1409,6 +1425,7 @@ module.exports = {
       configCache.lastFetch = 0;
       configCache.key = null;
       latestConfig = null;
+      latestConfigUid = null;
       llmModels = null;
       llmModelNames = null;
       localProvider = null;

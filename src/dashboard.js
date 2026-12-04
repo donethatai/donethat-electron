@@ -110,6 +110,17 @@ function endFinishDayWithoutSubmit() {
   try { ipcRenderer.send('finishDay:restorePause'); } catch (_) {}
 }
 
+// The review's text fields start empty for every run and after sign-out: a
+// comment or custom task typed earlier (perhaps by another account) never
+// carries into the next review.
+function clearFinishDayInputs() {
+  if (summaryCommentInput) summaryCommentInput.value = '';
+  if (summaryCustomInput) summaryCustomInput.value = '';
+  const timeInput = document.getElementById('summaryCustomTimeInput');
+  if (timeInput) timeInput.value = '';
+  if (summaryAddCustomBtn) summaryAddCustomBtn.disabled = true;
+}
+
 // While a submit is being saved, the review cannot be submitted again,
 // cancelled or closed: the summary may already be in.
 function showSubmitInFlight(inFlight) {
@@ -140,7 +151,8 @@ function showSubmitInFlight(inFlight) {
     projects = [];
     customTasks = [];
     currentPeriodEndTime = null;
-  
+    clearFinishDayInputs();
+
     // Reset headline
     const headlineElement = document.getElementById('dashboardHeadline');
     if (headlineElement) {
@@ -331,6 +343,7 @@ if (summarySubmitBtn) {
       if (finishDayRun) return;
       const run = {};
       setFinishDayRun(run);
+      clearFinishDayInputs();
       if (finishDayLoadingSpinner) finishDayLoadingSpinner.classList.remove('hidden');
       const finishDayMessage = document.getElementById('finishDayMessage');
       if (finishDayMessage) finishDayMessage.classList.remove('hidden');

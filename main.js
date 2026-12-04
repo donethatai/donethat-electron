@@ -90,6 +90,7 @@ const {
   stopCaptureInterval,
   isCapturing,
   captureNow,
+  clearAccountCaptureState,
   setCaptureInterval,
   initCapture,
   getInputDataSettings
@@ -1986,17 +1987,40 @@ ipcMain.on('logout-request', () => {
   }
 });
 
-// Ensure UI reacts on logout: hide overlay, show main window, and notify
+// Ensure UI reacts on logout: hide overlay, show main window, and notify.
+// Also drops what the signed-out account left behind, so the next account on
+// this computer starts clean. Safe to receive more than once.
 ipcMain.on('logout', () => {
   try {
     if (overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible()) {
       hideOverlayWindow();
     }
   } catch (e) {}
+  cancelOnboardingImmediateCapture();
+  try { clearAccountCaptureState(); } catch (error) {
+    log.warn('[logout] Could not clear capture state:', error?.message || error);
+  }
+  clearPortalWebSession();
   if (mainWindow) {
     restoreShowAndFocusMainWindow();
   }
 });
+
+// The embedded web app's own session (cookies, storage, IndexedDB) must not
+// outlive sign-out. Storage is cleared for the web app's origin only: the host
+// window shares this partition and keeps its own local preferences (it sets no
+// cookies, so all of the partition's cookies go).
+function clearPortalWebSession() {
+  try {
+    const portalSession = session.fromPartition('persist:donethat');
+    Promise.all([
+      portalSession.clearStorageData({ origin: TRUSTED_PORTAL_ORIGIN }),
+      portalSession.clearStorageData({ storages: ['cookies'] })
+    ]).catch((error) => log.warn('[logout] Could not clear the web app session:', error?.message || error));
+  } catch (error) {
+    log.warn('[logout] Could not clear the web app session:', error?.message || error);
+  }
+}
 
 // Add IPC handler for custom token
 ipcMain.on('firebase-custom-token', (event, token) => {
@@ -2894,6 +2918,8 @@ function getTrayStatus(isActuallyRecording) {
   if (isActuallyRecording && !isSystemIdle) return { recording: true, label: 'Recording' };
   // A new account before setup is finished. A pause the user set meanwhile still reads as Paused.
   if (isOnboardingHold && loggedIn && hasValidAccess && !isPaused) {
+    // Still waiting for the account's settings: it may not be a new account at all.
+    if (stateManager?.isOnboardingHoldPending?.() === true) return { recording: false, label: 'Loading settings' };
     return { recording: false, label: 'Finish setup to record' };
   }
   // Screen locked or system suspended (but still recording in background)
@@ -3316,16 +3342,53 @@ function checkAndAdjustRecording(source = 'unknown') {
   sendOverlayState();
 }
 
-// Setup flow in the web app finished ("desktop:start-recording", relayed by
-// the host renderer). Releases the onboarding hold for this run, starts
-// recording if everything else allows it and captures once right away. Pause,
+// The setup flow's one immediate capture waits this long after the click, so
+// it shows the screen that follows (the setup flow's next step), not the one
+// that was clicked.
+const ONBOARDING_CAPTURE_DELAY_MS = 3000;
+let onboardingCaptureTimer = null;
+
+function cancelOnboardingImmediateCapture() {
+  if (!onboardingCaptureTimer) return;
+  clearTimeout(onboardingCaptureTimer);
+  onboardingCaptureTimer = null;
+}
+
+// Captures once after the delay, only if the same account is still signed in
+// and nothing (pause, sign-out, permission, a new hold) stops recording by then.
+function scheduleOnboardingImmediateCapture(uid) {
+  cancelOnboardingImmediateCapture();
+  onboardingCaptureTimer = setTimeout(() => {
+    onboardingCaptureTimer = null;
+    try {
+      if (!stateManager || stateManager.getSignedInUid?.() !== uid) {
+        log.info('[onboarding] immediate capture skipped: account changed');
+        return;
+      }
+      const blocker = stateManager.getRecordingBlocker();
+      if (blocker || !isCapturing()) {
+        log.info(`[onboarding] immediate capture skipped (${blocker || 'not-recording'})`);
+        return;
+      }
+      captureNow();
+    } catch (error) {
+      log.warn('[onboarding] immediate capture failed:', error?.message || error);
+    }
+  }, ONBOARDING_CAPTURE_DELAY_MS);
+}
+
+// Setup flow in the web app ("desktop:start-recording", relayed by the host
+// renderer), sent once the privacy step has an outcome and again at Finish.
+// Releases the onboarding hold for this run, starts recording if everything
+// else allows it and captures once, ONBOARDING_CAPTURE_DELAY_MS later. Pause,
 // permissions and access are never changed here; when one of them blocks
 // recording the reply says which (the same reason checkAndAdjustRecording
 // went by).
-// Only setup that is finishing on this machine may force a capture: the hold is
-// active now, or was this session (the server's false can land first, since the
-// web app records the finish before it sends start-recording). Any other
-// account is answered ok without touching recording.
+// Only setup that is running on this machine may force a capture: the hold is
+// active now (also while the account's first settings are still awaited), or
+// was this session (the server's false can land first, since the web app
+// records the step before it sends start-recording). Any other account is
+// answered ok without touching recording. A repeat (Finish) never captures again.
 ipcMain.handle('onboarding:start-recording', () => {
   if (!stateManager) return { ok: false, reason: 'not-ready' };
   const wasHeld = stateManager.isOnboardingHoldActive?.() === true;
@@ -3339,10 +3402,10 @@ ipcMain.handle('onboarding:start-recording', () => {
   if (blocker) return { ok: false, reason: blocker };
   if (!isCapturing()) return { ok: false, reason: 'not-recording' };
 
-  // One immediate capture per finished setup; a repeated click just records on.
+  // One immediate capture per account session; a repeat just records on.
   if (!stateManager.takeOnboardingImmediateCapture()) return { ok: true, captureStarted: false };
-  const capture = captureNow();
-  return { ok: true, captureStarted: capture.started === true };
+  scheduleOnboardingImmediateCapture(stateManager.getSignedInUid?.() ?? null);
+  return { ok: true, captureStarted: true, captureDelayMs: ONBOARDING_CAPTURE_DELAY_MS };
 });
 
 // Passive OS permission reads for the setup flow's recording sources. Neither
@@ -3362,8 +3425,9 @@ ipcMain.handle('onboarding:os-permission-status', () => {
   return status;
 });
 
-// The top bar shows "Finish setup to record" while held.
-ipcMain.handle('onboarding:get-hold-state', () => stateManager?.isOnboardingHoldActive?.() === true);
+// The top bar shows "Finish setup to record" while held (not while the
+// account's first settings are still loading; see onboardingHold.js).
+ipcMain.handle('onboarding:get-hold-state', () => stateManager?.isOnboardingHoldShown?.() === true);
 
 // Add IPC handler for resume action
 ipcMain.on('resumeRecording', (event) => {
@@ -4171,8 +4235,10 @@ function maybeScheduleHeartbeatPermissionSample(source) {
     const tccStatus = getMacScreenAccessStatus();
     if (tccStatus === 'denied' || tccStatus === 'restricted') return;
     // The probe can raise the Screen Recording prompt; while a new account is
-    // held, the setup flow raises it itself.
+    // held, the setup flow raises it itself. That includes the steps after the
+    // privacy step, where recording already runs: the sources step asks next.
     if (isOnboardingHeld()) return;
+    if (stateManager?.wasOnboardingHeldThisSession?.() === true) return;
   }
 
   if (Math.random() >= HEARTBEAT_PERMISSION_SAMPLE_RATE) return;

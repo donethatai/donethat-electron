@@ -55,13 +55,14 @@ const { sandbox } = loadMainJs({
   log: { warn: () => {} }
 });
 
-function decide(input, held) {
+function decide(input, held, { setupThisSession = false } = {}) {
   let tccReads = 0;
   const probes = [];
   Object.assign(sandbox, {
     stateManager: {
       hasScreenCapturePermission: () => input.hasPermission,
-      isOnboardingHoldActive: () => held
+      isOnboardingHoldActive: () => held,
+      wasOnboardingHeldThisSession: () => setupThisSession
     },
     heartbeatPermissionSampleInFlight: input.inFlight,
     process: { platform: input.platform },
@@ -109,6 +110,13 @@ describe('heartbeat screen-permission probe', () => {
     const tick = { source: 'state-validation', platform: 'darwin', hasPermission: false, inFlight: false, tccStatus: 'not-determined', randomValue: 0.01 };
     expect(decide(tick, true).result).toBe(false);
     expect(decide(tick, false).result).toBe(true);
+  });
+
+  test('on macOS, once setup ran here this session, it still leaves the prompt to the setup flow', () => {
+    // Recording starts at the privacy step; the sources step after it asks for the permission.
+    const tick = { source: 'state-validation', platform: 'darwin', hasPermission: false, inFlight: false, tccStatus: 'not-determined', randomValue: 0.01 };
+    expect(decide(tick, false, { setupThisSession: true }).result).toBe(false);
+    expect(decide({ ...tick, platform: 'win32' }, false, { setupThisSession: true }).result).toBe(true);
   });
 });
 

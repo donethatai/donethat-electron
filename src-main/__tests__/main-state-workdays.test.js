@@ -357,6 +357,23 @@ describe('work settings updates', () => {
       jest.useRealTimers();
     }
   });
+
+  test('sign-out puts work days and hours back to the defaults and forgets the last summary', () => {
+    setWorkdaysViaIPC([1, 2, 3, 4, 5]);
+    setWorkhoursViaIPC('09:00', '17:00');
+    mockStore.set('lastSummaryPeriodEnd', Date.now());
+
+    getIpcOnHandler('logout')({});
+
+    expect(state.getUserWorkdays()).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(state.getUserWorkhours()).toEqual({ start: '00:00', end: '23:59' });
+    expect(mockStore.get('userWorkdays')).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(mockStore.get('userWorkhours')).toEqual({ start: '00:00', end: '23:59' });
+    expect(mockStore.get('lastSummaryPeriodEnd')).toBeUndefined();
+    // The next account's sign-in reads the defaults, not the previous account's hours.
+    mainStateModule.loadWorkSettings();
+    expect(state.isActiveWorkPeriod(createTestDate(6, 3, 0))).toBe(true);
+  });
 });
 
 describe('_validateState (heartbeat)', () => {
@@ -2114,13 +2131,14 @@ describe('overnight work hours belong to the day the shift started', () => {
   test('starting on Monday 02:00 with a Mon-Fri night shift pauses until the shift starts', () => {
     jest.useFakeTimers();
     try {
+      const mondayNight = createTestDate(1, 2, 0);
+      jest.setSystemTime(mondayNight);
+      // Clears any pause; it also puts work hours back to the defaults, so they are set after.
+      mainStateModule.resetSessionState();
+
       setWorkdaysInStore([1, 2, 3, 4, 5]);
       setWorkhoursInStore('22:00', '06:00');
       mainStateModule.loadWorkSettings();
-
-      const mondayNight = createTestDate(1, 2, 0);
-      jest.setSystemTime(mondayNight);
-      mainStateModule.resetSessionState();
       state.resume();
 
       expect(state.isPaused()).toBe(true);

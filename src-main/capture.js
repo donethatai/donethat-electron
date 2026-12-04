@@ -3,6 +3,7 @@ const {
   captureScreenshotDetailed,
   getPreviousScreenshots,
   saveCurrentScreenshot,
+  clearPreviousScreenshots,
   scaleScreenshotToPreviousSize,
   checkScreenCapturePermission,
   getMacScreenAccessStatus,
@@ -15,11 +16,13 @@ const { applyAppExclusionsToDetailedScreenshots } = require('./appExclusionMaski
 const { applyImageDiffBoundingBoxes } = require('./imageDiff');
 const { saveCaptureDump, appendCaptureDump } = require('./captureDump');
 const { createUploadRetryQueue, describeSendError } = require('./uploadRetry');
+const { uidFromIdToken } = require('./onboardingHold');
 const {
   beginCycle,
   endCycle,
   consumeCompletedCycleTelemetry,
   requeueCompletedCycleTelemetry,
+  clearCompletedCycleTelemetry,
   recordCyclePhaseDuration,
   recordPermissionCheck,
   recordCaptureCycleSkippedOverlap,
@@ -1203,8 +1206,10 @@ async function captureAndSend(idToken) {
     let inputCollectionDurationMs = 0;
     let sendDurationMs = 0;
 
-    // Get previous screenshots BEFORE capturing new ones (they represent the ~5min-ago snapshot)
-    const previousScreenshotData = getPreviousScreenshots(captureIntervalMinutes);
+    // Get previous screenshots BEFORE capturing new ones (they represent the ~5min-ago snapshot).
+    // Only this account's: the cache is keyed by the uid in the cycle's token.
+    const accountUid = uidFromIdToken(idToken);
+    const previousScreenshotData = getPreviousScreenshots(captureIntervalMinutes, accountUid);
 
     const captureErrors = {
       screen: false,
@@ -1243,7 +1248,7 @@ async function captureAndSend(idToken) {
     screenshots = validScreenshots;
 
     // Save for next cycle's diff comparison (must be after exclusions, before bounding boxes)
-    saveCurrentScreenshot(screenshots);
+    saveCurrentScreenshot(screenshots, accountUid);
 
     // Apply image diff bounding boxes (compare with previous, draw red boxes on changes)
     try {
@@ -1768,12 +1773,24 @@ function captureNow() {
   return { started: true };
 }
 
+/**
+ * Sign-out: drops what was kept for the signed-out account, so the next one's
+ * uploads never carry it: queued retries, the previous screenshots and the
+ * completed cycle telemetry waiting for the next upload.
+ */
+function clearAccountCaptureState() {
+  uploadRetryQueue.clear();
+  clearPreviousScreenshots();
+  clearCompletedCycleTelemetry();
+}
+
 module.exports = {
   captureAndSend,
   startCaptureInterval,
   stopCaptureInterval,
   isCapturing,
   captureNow,
+  clearAccountCaptureState,
   getInputDataSettings,
   setCaptureInterval,
   initCapture,

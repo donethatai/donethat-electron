@@ -22,8 +22,10 @@ const PAUSE_REASON_PAUSE_TODAY = 'pause-today';
 // day ends.
 let finishDayPauseHold = null; // { previousManualOverride, previousPause: { endTime, reason } | null }
 // Defaults match the backend's (functions/src/settings.ts): every day, all day.
-let userWorkdays = [0, 1, 2, 3, 4, 5, 6]; // 0=Sun, 6=Sat
-let userWorkhours = { start: "00:00", end: "23:59" };
+const DEFAULT_USER_WORKDAYS = [0, 1, 2, 3, 4, 5, 6]; // 0=Sun, 6=Sat
+const DEFAULT_USER_WORKHOURS = { start: "00:00", end: "23:59" };
+let userWorkdays = [...DEFAULT_USER_WORKDAYS];
+let userWorkhours = { ...DEFAULT_USER_WORKHOURS };
 let showWorkdayEndedNotification = true; // notifications.desktopWorkdayEnded from settings
 let userHoliday = null; // Active holiday window, or null when none configured
 let userDayEndTime = null; // "HH:MM" day end from settings (org policy applied), or null when unset
@@ -39,6 +41,7 @@ const LEGACY_ONBOARDING_HOLD_STORE_KEY = 'onboardingHoldByUid';
 const MAX_TIMER_DELAY_MS = 2147483647;
 let onboardingHoldExpiryTimer = null;
 let lastOnboardingHoldActive = false;
+let lastOnboardingHoldShown = false;
 
 // Mirrors resolveDayEndMinutes in the backend (functions/src/utils/logicalDay.ts),
 // so "pause for today" ends exactly when the server closes the day.
@@ -82,6 +85,15 @@ const OPENAI_KEY_SOURCE_STORE_KEY = 'openaiCompatibleApiKeySource';
 const API_KEY_SOURCE_MANAGED = 'managed';
 const API_KEY_SOURCE_USER = 'user';
 const BUNDLED_SETTINGS_STORE_KEY = 'localProcessing.bundled';
+// Own LLM settings (Gemini key, OpenAI-compatible config, the on-device choice)
+// belong to one account: the uid that saved or was signed in when they were
+// applied. Another account signing in on this computer never uses them.
+const LOCAL_PROCESSING_OWNER_STORE_KEY = 'localProcessingOwnerUid';
+// Which OpenAI-compatible fields ({ endpoint, model }) the organization set, so
+// they are dropped once it stops managing them.
+const OPENAI_MANAGED_FIELDS_STORE_KEY = 'openaiCompatibleManagedFields';
+// Which save-capture-data values ({ enabled, path }) the organization set.
+const SAVE_CAPTURE_MANAGED_FIELDS_STORE_KEY = 'saveCaptureDataManagedFields';
 const LLM_MANAGED_MESSAGE = 'LLM settings are managed by your organization';
 const BUNDLED_UNSUPPORTED_MESSAGE = 'The on-device model is not supported on this computer';
 const LOCAL_PROVIDER_NAMES = {
@@ -462,7 +474,8 @@ function isLocalProcessingManaged() {
     isManagedValue(managedAppSettings.localProcessing.openAICompatible);
 }
 
-function applyManagedAppSettings(rawSettings = null) {
+// `adjust: false` when the caller re-checks recording itself right after.
+function applyManagedAppSettings(rawSettings = null, { adjust = true } = {}) {
   managedAppSettings = normalizeManagedAppSettings(rawSettings || {});
 
   if (isManagedValue(managedAppSettings.capture.appExclusions)) {
@@ -481,13 +494,21 @@ function applyManagedAppSettings(rawSettings = null) {
     const saveCaptureConfig = managedAppSettings.capture.saveCaptureData;
     safeStoreOperation(() => {
       if (!store) return;
+      const managedFields = { enabled: false, path: false };
       if (isManagedValue(saveCaptureConfig.enabled)) {
         store.set('saveCaptureDataToFolder', !!saveCaptureConfig.enabled);
+        managedFields.enabled = true;
       }
       if (isManagedValue(saveCaptureConfig.path) && saveCaptureConfig.path) {
         store.set('saveCaptureDataPath', saveCaptureConfig.path);
+        managedFields.path = true;
+      }
+      if (managedFields.enabled || managedFields.path) {
+        store.set(SAVE_CAPTURE_MANAGED_FIELDS_STORE_KEY, managedFields);
       }
     }, 'apply managed save capture data');
+  } else {
+    revertManagedSaveCaptureData();
   }
 
   if (isManagedValue(managedAppSettings.localProcessing.gemini)) {
@@ -543,6 +564,7 @@ function applyManagedAppSettings(rawSettings = null) {
         if (store) {
           store.delete('openaiCompatibleConfig');
           store.delete(OPENAI_KEY_SOURCE_STORE_KEY);
+          store.delete(OPENAI_MANAGED_FIELDS_STORE_KEY);
         }
       }, 'clear managed OpenAI-compatible config');
       cachedOpenAICompatibleConfig = null;
@@ -575,6 +597,11 @@ function applyManagedAppSettings(rawSettings = null) {
           } else if (!nextStoredApiKey) {
             store.delete(OPENAI_KEY_SOURCE_STORE_KEY);
           }
+          if (hasManagedEndpoint || hasManagedModel) {
+            store.set(OPENAI_MANAGED_FIELDS_STORE_KEY, { endpoint: hasManagedEndpoint, model: hasManagedModel });
+          } else {
+            store.delete(OPENAI_MANAGED_FIELDS_STORE_KEY);
+          }
         }
       }, 'apply managed OpenAI-compatible config');
       if (hasManagedApiKey) {
@@ -592,31 +619,38 @@ function applyManagedAppSettings(rawSettings = null) {
       }
     }
   } else {
+    // No longer managed (or signed out): what the organization set goes, what
+    // the user set stays.
     safeStoreOperation(() => {
       if (!store) return;
-      const keySource = store.get(OPENAI_KEY_SOURCE_STORE_KEY);
-      if (keySource === API_KEY_SOURCE_MANAGED) {
-        const rawConfig = store.get('openaiCompatibleConfig') || {};
-        store.set('openaiCompatibleConfig', {
-          endpoint: rawConfig.endpoint || null,
-          model: rawConfig.model || null,
-          apiKey: null
-        });
-        store.delete(OPENAI_KEY_SOURCE_STORE_KEY);
-        if (cachedOpenAICompatibleConfig) {
-          cachedOpenAICompatibleConfig = {
-            endpoint: cachedOpenAICompatibleConfig.endpoint || null,
-            model: cachedOpenAICompatibleConfig.model || null,
-            apiKey: null
-          };
-        }
+      const keySourceManaged = store.get(OPENAI_KEY_SOURCE_STORE_KEY) === API_KEY_SOURCE_MANAGED;
+      const managedFields = store.get(OPENAI_MANAGED_FIELDS_STORE_KEY) || null;
+      if (!keySourceManaged && !managedFields) return;
+      const rawConfig = store.get('openaiCompatibleConfig') || {};
+      const nextConfig = {
+        endpoint: managedFields?.endpoint ? null : (rawConfig.endpoint || null),
+        model: managedFields?.model ? null : (rawConfig.model || null),
+        apiKey: keySourceManaged ? null : (rawConfig.apiKey || null)
+      };
+      if (nextConfig.endpoint || nextConfig.model || nextConfig.apiKey) {
+        store.set('openaiCompatibleConfig', nextConfig);
+      } else {
+        store.delete('openaiCompatibleConfig');
       }
-    }, 'clear removed managed OpenAI-compatible key');
+      if (keySourceManaged) store.delete(OPENAI_KEY_SOURCE_STORE_KEY);
+      store.delete(OPENAI_MANAGED_FIELDS_STORE_KEY);
+      // Read again from the store: the cache may hold a managed value.
+      cachedOpenAICompatibleConfig = null;
+    }, 'clear removed managed OpenAI-compatible config');
+  }
+
+  if (isManagedValue(managedAppSettings.localProcessing.gemini) || isManagedValue(managedAppSettings.localProcessing.openAICompatible)) {
+    recordLocalProcessingOwner();
   }
 
   try { require('./processLocal').resetLLMModels(); } catch (_) {}
 
-  if (checkAndAdjustRecording) {
+  if (adjust && checkAndAdjustRecording) {
     checkAndAdjustRecording('managed-settings');
   }
 }
@@ -691,6 +725,9 @@ async function initState(options = {}) {
       isSystemIdle,
       clearSystemIdleFlags,
       isOnboardingHoldActive,
+      isOnboardingHoldPending,
+      isOnboardingHoldShown,
+      getSignedInUid,
       wasOnboardingHeldThisSession,
       releaseOnboardingHold,
       takeOnboardingImmediateCapture,
@@ -1554,8 +1591,10 @@ function setupIPCHandlers() {
     const mainWindow = event.sender.getOwnerBrowserWindow();
     
     if (setIdToken(token)) {
-      // Before recording is adjusted below: another account's hold must not
-      // carry over, and a held account must not record before its settings load.
+      // Before recording is adjusted below: another account's hold and own LLM
+      // settings must not carry over, and a held account must not record
+      // before its settings load.
+      claimLocalProcessingForAccount(uidFromIdToken(token));
       setOnboardingHoldAccount(token);
 
       // Check if we're outside of work hours and should pause
@@ -1608,6 +1647,7 @@ function setupIPCHandlers() {
     const mainWindow = event.sender.getOwnerBrowserWindow();
 
     if (setIdToken(newToken)) {
+      claimLocalProcessingForAccount(uidFromIdToken(newToken));
       setOnboardingHoldAccount(newToken, { adjust: true });
     } else {
       log.warn('Token refresh failed - no valid token received');
@@ -1962,6 +2002,7 @@ function setupIPCHandlers() {
 
       // Cache the decrypted key in memory
       cachedGeminiApiKey = apiKey;
+      recordLocalProcessingOwner();
 
       try { require('./processLocal').resetLLMModels(); } catch (_) {}
       return { success: true };
@@ -2084,6 +2125,7 @@ function setupIPCHandlers() {
           apiKey: apiKey || null
         };
       }
+      recordLocalProcessingOwner();
 
       try { require('./processLocal').resetLLMModels(); } catch (_) {}
       log.info('OpenAI-compatible config saved successfully');
@@ -2787,12 +2829,36 @@ function resetSessionState() {
   // Reset user status to default (avoid showing inactive when logged out)
   userStatus = 'active';
 
-  managedAppSettings = normalizeManagedAppSettings(null);
-
   // The hold belongs to the account that reported it; signing out ends it.
   forgetPersistedOnboardingHold(onboardingHold.getAccountUid());
   onboardingHold.reset();
   syncOnboardingHold('logout', { adjust: false });
+
+  // What the organization set (LLM key, endpoint and model, save capture data)
+  // goes with the account. The renderer sends the same on sign-out; this
+  // covers a renderer that never gets there. The logout handler re-checks
+  // recording itself.
+  applyManagedAppSettings(null, { adjust: false });
+
+  resetAccountPreferences();
+}
+
+// Preferences that came from the signed-out account and would otherwise apply
+// to whoever signs in next until their settings load: work days and hours go
+// back to the defaults, the last summary is forgotten, and saving capture data
+// to a folder is turned off.
+function resetAccountPreferences() {
+  userWorkdays = [...DEFAULT_USER_WORKDAYS];
+  userWorkhours = { ...DEFAULT_USER_WORKHOURS };
+  lastSummaryTimestamp = null;
+  safeStoreOperation(() => {
+    if (!store) return;
+    store.set('userWorkdays', userWorkdays);
+    store.set('userWorkhours', userWorkhours);
+    store.delete('lastSummaryPeriodEnd');
+    if (store.get('saveCaptureDataToFolder')) store.set('saveCaptureDataToFolder', false);
+    store.delete('saveCaptureDataPath');
+  }, 'reset account preferences on logout');
 }
 
 // The stored hold for uid ({ until }), or null when uid is not the held account.
@@ -2808,11 +2874,13 @@ function forgetPersistedOnboardingHold(uid) {
 }
 
 // Keeps the held account on disk, and writes only when that changes: an
-// account that is never held never touches the store.
+// account that is never held never touches the store. Waiting for the first
+// snapshot (pending) is not stored: the next launch waits again, with its own
+// time limit.
 function persistOnboardingHold() {
   const uid = onboardingHold.getAccountUid();
   if (!uid || !store) return;
-  if (!onboardingHold.isActive()) {
+  if (!onboardingHold.isActive() || onboardingHold.isPending()) {
     forgetPersistedOnboardingHold(uid);
     return;
   }
@@ -2837,10 +2905,12 @@ function scheduleOnboardingHoldExpiry() {
   }
   const until = onboardingHold.expiresAt();
   if (until === null) return;
+  const pending = onboardingHold.isPending();
   const delay = Math.min(Math.max(until - Date.now(), 0), MAX_TIMER_DELAY_MS);
   onboardingHoldExpiryTimer = setTimeout(() => {
     onboardingHoldExpiryTimer = null;
-    syncOnboardingHold('onboarding-hold-expired');
+    if (pending) log.warn('[onboarding] no settings arrived for the signed-in account in time; recording as usual');
+    syncOnboardingHold(pending ? 'onboarding-hold-pending-timeout' : 'onboarding-hold-expired');
   }, delay);
 }
 
@@ -2849,19 +2919,33 @@ function scheduleOnboardingHoldExpiry() {
 // notices it: main.js is told (top bar, Don) and recording is re-checked, which
 // also refreshes the tray and menus. `adjust: false` when the caller adjusts
 // recording itself right after.
+// main.js is told only about a hold the server reported (or that was stored):
+// waiting for an account's first snapshot holds recording but is no reason to
+// hide the top bar's controls from an existing account for a second.
 function syncOnboardingHold(source, { adjust = true } = {}) {
   const active = onboardingHold.isActive();
+  const shown = isOnboardingHoldShown();
   persistOnboardingHold();
   scheduleOnboardingHoldExpiry();
+  if (shown !== lastOnboardingHoldShown) {
+    lastOnboardingHoldShown = shown;
+    if (onOnboardingHoldChange) onOnboardingHoldChange(shown);
+  }
   if (active === lastOnboardingHoldActive) return;
   lastOnboardingHoldActive = active;
-  log.info(`[onboarding] recording hold ${active ? 'on' : 'off'} (${source})`);
-  if (onOnboardingHoldChange) onOnboardingHoldChange(active);
+  log.info(`[onboarding] recording hold ${active ? 'on' : 'off'}${onboardingHold.isPending() ? ' until settings load' : ''} (${source})`);
   if (adjust && checkAndAdjustRecording) checkAndAdjustRecording(source);
 }
 
+// Held for setup as the top bar shows it: not while only waiting for settings.
+function isOnboardingHoldShown() {
+  return onboardingHold.isActive() && !onboardingHold.isPending();
+}
+
 // The signed-in account, read from its token. A different account than the one
-// the hold belongs to drops it; a held account starts held from the stored value.
+// the hold belongs to drops it; a held account starts held from the stored value,
+// any other new account waits (pending) until its first settings snapshot, at
+// most PENDING_HOLD_MS.
 function setOnboardingHoldAccount(token, { adjust = false } = {}) {
   const uid = uidFromIdToken(token);
   if (!uid) return;
@@ -2875,6 +2959,16 @@ function setOnboardingHoldAccount(token, { adjust = false } = {}) {
 
 function isOnboardingHoldActive() {
   return onboardingHold.isActive();
+}
+
+// Held only while the signed-in account's first settings snapshot is awaited.
+function isOnboardingHoldPending() {
+  return onboardingHold.isPending();
+}
+
+// The uid of the signed-in account, read from its token, or null.
+function getSignedInUid() {
+  return uidFromIdToken(idToken);
 }
 
 // "Start recording" captures once right away: true the first time per account
@@ -2978,6 +3072,9 @@ function setupPowerMonitorHandlers() {
  * Get Gemini API key (for internal use)
  */
 async function getGeminiApiKey() {
+  if (isLocalProcessingFromAnotherAccount()) {
+    return { success: true, apiKey: null };
+  }
   // Return cached key if available
   if (cachedGeminiApiKey !== null) {
     return { success: true, apiKey: cachedGeminiApiKey };
@@ -3051,6 +3148,7 @@ function getStoredBundledEnabled() {
 function isBundledEnabled() {
   if (isLocalProcessingManaged()) return false;
   if (!getStoredBundledEnabled()) return false;
+  if (isLocalProcessingFromAnotherAccount()) return false;
   return require('./localModel').isBundledSupported();
 }
 
@@ -3062,7 +3160,77 @@ function setBundledEnabled(enabled) {
     if (!store) throw new Error('Store not initialized');
     store.set(BUNDLED_SETTINGS_STORE_KEY, { enabled });
   }, 'save on-device model setting');
+  if (enabled) recordLocalProcessingOwner();
   try { require('./processLocal').resetLLMModels(); } catch (_) {}
+}
+
+// The signed-in account now owns the stored own-LLM settings.
+function recordLocalProcessingOwner() {
+  const uid = uidFromIdToken(idToken);
+  if (!uid) return;
+  safeStoreOperation(() => {
+    if (store && store.get(LOCAL_PROCESSING_OWNER_STORE_KEY) !== uid) {
+      store.set(LOCAL_PROCESSING_OWNER_STORE_KEY, uid);
+    }
+  }, 'record local processing owner');
+}
+
+function getLocalProcessingOwner() {
+  return safeStoreOperation(() => (store ? store.get(LOCAL_PROCESSING_OWNER_STORE_KEY) || null : null), 'read local processing owner') || null;
+}
+
+// Stored own-LLM settings that another account saved: absent for this one.
+function isLocalProcessingFromAnotherAccount() {
+  const owner = getLocalProcessingOwner();
+  const uid = uidFromIdToken(idToken);
+  return Boolean(owner && uid && owner !== uid);
+}
+
+// Deletes the stored own-LLM settings (keys, endpoint, model, the on-device
+// choice). Downloaded on-device model files stay: they belong to this computer.
+function clearStoredLocalProcessing() {
+  safeStoreOperation(() => {
+    if (!store) return;
+    store.delete('geminiApiKey');
+    store.delete(GEMINI_KEY_SOURCE_STORE_KEY);
+    store.delete('openaiCompatibleConfig');
+    store.delete(OPENAI_KEY_SOURCE_STORE_KEY);
+    store.delete(OPENAI_MANAGED_FIELDS_STORE_KEY);
+    store.delete(BUNDLED_SETTINGS_STORE_KEY);
+  }, 'clear another account\'s local processing settings');
+  cachedGeminiApiKey = null;
+  cachedOpenAICompatibleConfig = null;
+  // A download the previous account started may finish, but it no longer turns
+  // the on-device model on.
+  bundledEnablePending = false;
+  bundledEnableRequest += 1;
+  try { require('./processLocal').resetLLMModels(); } catch (_) {}
+}
+
+// On sign-in: settings another account saved are deleted; settings stored by a
+// build that did not record an owner yet go to the first account that signs in.
+function claimLocalProcessingForAccount(uid) {
+  if (!uid || !store) return;
+  const owner = getLocalProcessingOwner();
+  if (owner === uid) return;
+  if (owner) {
+    clearStoredLocalProcessing();
+    log.info('[local-processing] own LLM settings of the previous account removed');
+  }
+  safeStoreOperation(() => store.set(LOCAL_PROCESSING_OWNER_STORE_KEY, uid), 'claim local processing settings');
+}
+
+// Save capture data: values the organization set are put back to the defaults
+// (off, the default folder) once it stops managing them or on sign-out.
+function revertManagedSaveCaptureData() {
+  safeStoreOperation(() => {
+    if (!store) return;
+    const managedFields = store.get(SAVE_CAPTURE_MANAGED_FIELDS_STORE_KEY);
+    if (!managedFields) return;
+    if (managedFields.enabled) store.set('saveCaptureDataToFolder', false);
+    if (managedFields.path) store.delete('saveCaptureDataPath');
+    store.delete(SAVE_CAPTURE_MANAGED_FIELDS_STORE_KEY);
+  }, 'revert managed save capture data');
 }
 
 // Not persisted: after a restart the toggle is off and turning it on again
@@ -3128,6 +3296,16 @@ function getLocalModelSummary() {
 
 function getLocalProcessingState() {
   try {
+    if (isLocalProcessingFromAnotherAccount()) {
+      return {
+        success: true,
+        state: {
+          gemini: { hasKey: false, keySource: null },
+          openAICompatible: { endpoint: null, model: null, hasApiKey: false, keySource: null },
+          bundled: { enabled: false }
+        }
+      };
+    }
     const geminiStoredKey = safeStoreOperation(() => {
       if (!store) return null;
       return store.get('geminiApiKey');
@@ -3176,6 +3354,9 @@ function getLocalProcessingState() {
  * Get OpenAI-compatible config (for internal use)
  */
 async function getOpenAICompatibleConfig() {
+  if (isLocalProcessingFromAnotherAccount()) {
+    return { success: true, config: null };
+  }
   // Return cached config if available
   if (cachedOpenAICompatibleConfig !== null) {
     return {
@@ -3296,6 +3477,9 @@ module.exports = {
   clearSystemIdleFlags,
   isManualPauseAllowed,
   isOnboardingHoldActive,
+  isOnboardingHoldPending,
+  isOnboardingHoldShown,
+  getSignedInUid,
   wasOnboardingHeldThisSession,
   releaseOnboardingHold,
   takeOnboardingImmediateCapture,

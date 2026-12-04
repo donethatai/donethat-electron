@@ -2,20 +2,31 @@
  * Onboarding hold: a new account's recording waits until setup is finished.
  *
  * The server reports `settings.onboarding.holdRecording` in every settings
- * snapshot. Only `true` holds. Absent, false, malformed, or not loaded yet all
- * mean "record as usual", so an account the server never marked, or a build of
- * the backend that predates the flag, can never be held.
+ * snapshot. Only `true` holds. Absent, false or malformed mean "record as
+ * usual", so an account the server never marked, or a build of the backend
+ * that predates the flag, is never held past its first snapshot.
+ *
+ * Not loaded yet is "pending": an account that signs in with no stored hold is
+ * held until the first settings snapshot for its uid arrives, so a brand-new
+ * account cannot record its own setup screens on a machine that already has
+ * screen permission. Pending is never stored and lets go by itself after
+ * PENDING_HOLD_MS, so being offline, a failed settings read or an old backend
+ * can delay recording by that much at most. Existing accounts get their
+ * snapshot within seconds of signing in.
  *
  * Releases that stick for the signed-in account until sign-out or an account
  * change, whatever later snapshots say:
- *   - "Start recording" from the web app's setup flow (`release()`), which is
- *     only ever sent at the end of the flow;
+ *   - "Start recording" from the web app's setup flow (`release()`), sent when
+ *     the privacy step has an outcome and again at the end of the flow;
  *   - `holdRecordingUntil` (ms since epoch) passing on this machine's clock.
  * A snapshot saying false always releases. Between snapshots, a true that was
  * asked for before a newer false is stale and ignored.
  *
  * The hold is separate from pause: nothing here reads or writes pause state.
  */
+
+// The longest an account waits for its first settings snapshot.
+const PENDING_HOLD_MS = 90 * 1000;
 
 function normalizeUntil(value) {
   return Number.isFinite(value) && value > 0 ? value : null;
@@ -39,10 +50,13 @@ function createOnboardingHold({ now = Date.now } = {}) {
   let heldThisSession = false;
   // Finishing setup captures once right away; this account has had it.
   let immediateCaptureTaken = false;
+  // Signed in, no stored hold, no snapshot yet: held until this time.
+  let pendingUntil = null;
 
   function reset() {
     held = false;
     holdUntil = null;
+    pendingUntil = null;
     latestReleaseSnapshotAt = 0;
     accountUid = null;
     accountFromToken = false;
@@ -57,6 +71,9 @@ function createOnboardingHold({ now = Date.now } = {}) {
       held = false;
       releasedFor = 'expired';
     }
+    if (pendingUntil !== null && now() >= pendingUntil) {
+      pendingUntil = null;
+    }
   }
 
   function hold(until) {
@@ -69,8 +86,9 @@ function createOnboardingHold({ now = Date.now } = {}) {
   /**
    * The signed-in account, from the token main receives. A different uid than
    * before drops everything kept for the previous one; `persisted` (the stored
-   * hold for this uid, `{ until }`, or null) then decides whether it starts
-   * held. Without a stored hold it never does.
+   * hold for this uid, `{ until }`, or null) then decides how it starts: held
+   * from the stored value, or pending until its first snapshot (at most
+   * PENDING_HOLD_MS).
    * @returns {boolean} whether the account changed
    */
   function setAccount(uid, persisted = null) {
@@ -84,8 +102,11 @@ function createOnboardingHold({ now = Date.now } = {}) {
     if (!keepSessionState) reset();
     accountUid = nextUid;
     accountFromToken = true;
-    if (!keepSessionState && persisted) {
+    if (keepSessionState) return true;
+    if (persisted) {
       hold(normalizeUntil(persisted.until));
+    } else {
+      pendingUntil = now() + PENDING_HOLD_MS;
     }
     return true;
   }
@@ -114,6 +135,9 @@ function createOnboardingHold({ now = Date.now } = {}) {
       reset();
     }
     if (uid) accountUid = uid;
+    // The account's own settings have arrived, whatever they say. A snapshot
+    // without a uid is the renderer's sign-out reset, not this account's.
+    if (uid) pendingUntil = null;
 
     if (!wantsHold) {
       held = false;
@@ -121,10 +145,10 @@ function createOnboardingHold({ now = Date.now } = {}) {
       if (requestedAt !== null && requestedAt > latestReleaseSnapshotAt) {
         latestReleaseSnapshotAt = requestedAt;
       }
-      return false;
+      return isActive();
     }
 
-    if (releasedFor !== null) return false;
+    if (releasedFor !== null) return isActive();
 
     // A true that was requested before a newer false is stale. Without a
     // timestamp it cannot be ordered, so it is only trusted while no snapshot
@@ -141,13 +165,21 @@ function createOnboardingHold({ now = Date.now } = {}) {
   function release() {
     const wasHeld = isActive();
     held = false;
+    pendingUntil = null;
     releasedFor = 'start-recording';
     return wasHeld;
   }
 
+  /** Held, by the server or while the account's first snapshot is pending. */
   function isActive() {
     settleExpiry();
-    return held === true;
+    return held === true || pendingUntil !== null;
+  }
+
+  /** Held only because the account's first snapshot has not arrived. Never stored. */
+  function isPending() {
+    settleExpiry();
+    return held !== true && pendingUntil !== null;
   }
 
   /** Setup is finishing or finished on this machine: the account was held this session. */
@@ -164,14 +196,27 @@ function createOnboardingHold({ now = Date.now } = {}) {
 
   /** When the active hold lets go by itself, or null. */
   function expiresAt() {
-    return isActive() ? holdUntil : null;
+    if (!isActive()) return null;
+    if (held) return holdUntil;
+    return pendingUntil;
   }
 
   function getAccountUid() {
     return accountUid;
   }
 
-  return { applySnapshot, setAccount, release, reset, isActive, wasHeldThisSession, takeImmediateCapture, expiresAt, getAccountUid };
+  return {
+    applySnapshot,
+    setAccount,
+    release,
+    reset,
+    isActive,
+    isPending,
+    wasHeldThisSession,
+    takeImmediateCapture,
+    expiresAt,
+    getAccountUid
+  };
 }
 
 /**
@@ -192,4 +237,4 @@ function uidFromIdToken(token) {
   }
 }
 
-module.exports = { createOnboardingHold, uidFromIdToken };
+module.exports = { createOnboardingHold, uidFromIdToken, PENDING_HOLD_MS };

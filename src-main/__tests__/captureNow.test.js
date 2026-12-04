@@ -131,45 +131,77 @@ describe('captureNow in the capture scheduler', () => {
   });
 
   // main.js's start-recording handler with this capture scheduler and a real
-  // hold: a new account finishing setup.
-  function startRecordingHandler({ blocker = null } = {}) {
+  // hold: a new account at the setup flow's privacy step.
+  function startRecordingHandler({ blocker = null, uid = 'new-user' } = {}) {
     const hold = createOnboardingHold();
     hold.applySnapshot({ hold: true, uid: 'new-user', requestedAt: 1 });
-    const { handlers } = loadMainJs({ ipc: ['onboarding:start-recording'] }, {
-      stateManager: {
-        isOnboardingHoldActive: hold.isActive,
-        wasOnboardingHeldThisSession: hold.wasHeldThisSession,
-        releaseOnboardingHold: hold.release,
-        takeOnboardingImmediateCapture: hold.takeImmediateCapture,
-        getRecordingBlocker: () => (hold.isActive() ? 'onboarding-hold' : blocker)
-      },
+    const env = { blocker, uid };
+    const stateManager = {
+      isOnboardingHoldActive: hold.isActive,
+      wasOnboardingHeldThisSession: hold.wasHeldThisSession,
+      releaseOnboardingHold: hold.release,
+      takeOnboardingImmediateCapture: hold.takeImmediateCapture,
+      getSignedInUid: () => env.uid,
+      getRecordingBlocker: () => (hold.isActive() ? 'onboarding-hold' : env.blocker)
+    };
+    const { handlers } = loadMainJs({
+      functions: ['cancelOnboardingImmediateCapture', 'scheduleOnboardingImmediateCapture'],
+      ipc: ['onboarding:start-recording']
+    }, {
+      stateManager,
+      ONBOARDING_CAPTURE_DELAY_MS: 3000,
+      onboardingCaptureTimer: null,
+      setTimeout,
+      clearTimeout,
+      log: { info() {}, warn() {} },
       // What main.js does once nothing blocks recording any more.
       checkAndAdjustRecording: () => {
-        if (!hold.isActive() && !blocker && !capture.isCapturing()) capture.startCaptureInterval();
+        if (!hold.isActive() && !env.blocker && !capture.isCapturing()) capture.startCaptureInterval();
       },
       isCapturing: capture.isCapturing,
       captureNow: capture.captureNow
     });
-    return handlers['onboarding:start-recording'];
+    return { startRecording: handlers['onboarding:start-recording'], env };
   }
 
-  test('start recording from the setup flow captures right away, once', async () => {
-    const startRecording = startRecordingHandler();
-    expect(startRecording()).toEqual({ ok: true, captureStarted: true });
+  test('start recording from the setup flow captures once, 3 seconds after the click', async () => {
+    const { startRecording } = startRecordingHandler();
+    expect(startRecording()).toEqual({ ok: true, captureStarted: true, captureDelayMs: 3000 });
+    jest.advanceTimersByTime(2999);
+    await Promise.resolve();
+    expect(screenshotCalls).toBe(0);
+    jest.advanceTimersByTime(1);
     await Promise.resolve();
     expect(screenshotCalls).toBe(1);
 
     releaseScreenshot();
     jest.advanceTimersByTime(1000);
     await Promise.resolve();
+    // Sent again at Finish: harmless, no second capture.
     expect(startRecording()).toEqual({ ok: true, captureStarted: false });
+    jest.advanceTimersByTime(5000);
     await Promise.resolve();
     expect(screenshotCalls).toBe(1);
   });
 
+  test.each([
+    ['a pause', (env) => { env.blocker = 'paused'; }],
+    ['a sign-out', (env) => { env.blocker = 'not-logged-in'; env.uid = null; }],
+    ['another account signing in', (env) => { env.uid = 'someone-else'; }]
+  ])('%s during the 3 seconds cancels the capture', async (_label, change) => {
+    const { startRecording, env } = startRecordingHandler();
+    expect(startRecording().captureStarted).toBe(true);
+    jest.advanceTimersByTime(1000);
+    change(env);
+    jest.advanceTimersByTime(5000);
+    await Promise.resolve();
+    expect(screenshotCalls).toBe(0);
+  });
+
   test('when something else blocks recording, nothing is captured and the reply says why', async () => {
-    const startRecording = startRecordingHandler({ blocker: 'paused' });
+    const { startRecording } = startRecordingHandler({ blocker: 'paused' });
     expect(startRecording()).toEqual({ ok: false, reason: 'paused' });
+    jest.advanceTimersByTime(5000);
     await Promise.resolve();
     expect(screenshotCalls).toBe(0);
   });
@@ -188,13 +220,13 @@ describe('start recording for an account that was never held', () => {
       },
       checkAndAdjustRecording: () => calls.push('adjust'),
       isCapturing: () => true,
-      captureNow: () => { calls.push('capture'); return { started: true }; }
+      scheduleOnboardingImmediateCapture: () => calls.push('capture')
     });
     expect(handlers['onboarding:start-recording']()).toEqual({ ok: true, captureStarted: false });
     expect(calls).toEqual([]);
   });
 
-  test('a held account is released first, then recording is re-checked, then it captures', () => {
+  test('a held account is released first, then recording is re-checked, then a capture is scheduled', () => {
     const calls = [];
     let held = true;
     const { handlers } = loadMainJs({ ipc: ['onboarding:start-recording'] }, {
@@ -203,13 +235,80 @@ describe('start recording for an account that was never held', () => {
         wasOnboardingHeldThisSession: () => true,
         releaseOnboardingHold: () => { held = false; calls.push('release'); },
         takeOnboardingImmediateCapture: () => true,
+        getSignedInUid: () => 'u1',
         getRecordingBlocker: () => (held ? 'onboarding-hold' : null)
       },
+      ONBOARDING_CAPTURE_DELAY_MS: 3000,
       checkAndAdjustRecording: (source) => calls.push(`adjust:${source}:${held ? 'held' : 'released'}`),
       isCapturing: () => true,
-      captureNow: () => { calls.push('capture'); return { started: true }; }
+      scheduleOnboardingImmediateCapture: (uid) => calls.push(`capture:${uid}`)
     });
-    expect(handlers['onboarding:start-recording']()).toEqual({ ok: true, captureStarted: true });
-    expect(calls).toEqual(['release', 'adjust:onboarding-start:released', 'capture']);
+    expect(handlers['onboarding:start-recording']()).toEqual({ ok: true, captureStarted: true, captureDelayMs: 3000 });
+    expect(calls).toEqual(['release', 'adjust:onboarding-start:released', 'capture:u1']);
+  });
+
+  test('an account still waiting for its first settings is released and recorded too', () => {
+    const hold = createOnboardingHold({ now: () => 1000 });
+    hold.setAccount('new-user', null);
+    expect(hold.isPending()).toBe(true);
+    const calls = [];
+    const { handlers } = loadMainJs({ ipc: ['onboarding:start-recording'] }, {
+      stateManager: {
+        isOnboardingHoldActive: hold.isActive,
+        wasOnboardingHeldThisSession: hold.wasHeldThisSession,
+        releaseOnboardingHold: hold.release,
+        takeOnboardingImmediateCapture: hold.takeImmediateCapture,
+        getSignedInUid: () => 'new-user',
+        getRecordingBlocker: () => (hold.isActive() ? 'onboarding-hold' : null)
+      },
+      ONBOARDING_CAPTURE_DELAY_MS: 3000,
+      checkAndAdjustRecording: () => calls.push('adjust'),
+      isCapturing: () => true,
+      scheduleOnboardingImmediateCapture: () => calls.push('capture')
+    });
+    expect(handlers['onboarding:start-recording']().ok).toBe(true);
+    expect(hold.isActive()).toBe(false);
+    // The server's own true, arriving afterwards, does not hold it again.
+    hold.applySnapshot({ hold: true, uid: 'new-user', requestedAt: 900 });
+    expect(hold.isActive()).toBe(false);
+    expect(calls).toEqual(['adjust', 'capture']);
+  });
+});
+
+describe('sign-out in main.js', () => {
+  test('cancels a pending setup capture, drops capture state and clears the web app\'s session', async () => {
+    jest.useFakeTimers();
+    const calls = [];
+    const cleared = [];
+    const pendingCapture = setTimeout(() => calls.push('captured'), 3000);
+    const { handlers } = loadMainJs({
+      functions: ['cancelOnboardingImmediateCapture', 'clearPortalWebSession'],
+      ipc: ['logout']
+    }, {
+      onboardingCaptureTimer: pendingCapture,
+      setTimeout,
+      clearTimeout,
+      Promise,
+      log: { info() {}, warn() {} },
+      TRUSTED_PORTAL_ORIGIN: 'https://app.donethat.ai',
+      session: {
+        fromPartition: (partition) => ({
+          clearStorageData: async (options) => { cleared.push([partition, options]); }
+        })
+      },
+      clearAccountCaptureState: () => calls.push('capture-state'),
+      overlayWindow: null,
+      mainWindow: null
+    });
+
+    handlers.logout();
+    jest.advanceTimersByTime(5000);
+    jest.useRealTimers();
+
+    expect(calls).toEqual(['capture-state']);
+    expect(cleared).toEqual([
+      ['persist:donethat', { origin: 'https://app.donethat.ai' }],
+      ['persist:donethat', { storages: ['cookies'] }]
+    ]);
   });
 });
