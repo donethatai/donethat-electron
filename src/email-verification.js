@@ -24,11 +24,27 @@ function resendButtonLabel(remainingMs) {
   return `Resend email (${Math.ceil(remainingMs / 1000)}s)`;
 }
 
-// A send that worked, or one Firebase refused as too many, starts the wait
-// before the next one. Other failures (offline) may be retried right away.
+// The backend's own refusal of too many emails (accountSendVerificationEmail).
+const TOO_MANY_EMAILS = 'functions/resource-exhausted';
+
+function isTooManyEmails(error) {
+  const code = error && error.code;
+  return code === TOO_MANY_REQUESTS || code === TOO_MANY_EMAILS;
+}
+
+// The backend could not send (the function is not deployed yet, which fails
+// its CORS check and reads as internal, or Postmark failed): Firebase's own
+// email goes out instead. A refusal is never routed around.
+function shouldUseFirebaseEmail(error) {
+  const code = error && error.code;
+  return code === 'functions/not-found' || code === 'functions/internal' || code === 'functions/unavailable';
+}
+
+// A send that worked, or one refused as too many, starts the wait before the
+// next one. Other failures (offline) may be retried right away.
 function startsResendCooldown(error) {
   if (!error) return true;
-  return error.code === TOO_MANY_REQUESTS;
+  return isTooManyEmails(error);
 }
 
 // The email goes out by itself only when none went out (by itself or with
@@ -81,7 +97,7 @@ function shouldKeepPolling({ active, onView, pollStartedAt, now }) {
 
 function verificationSendErrorMessage(error) {
   const code = error && error.code ? String(error.code) : '';
-  if (code === TOO_MANY_REQUESTS) {
+  if (isTooManyEmails(error)) {
     return 'Too many emails. Try again later.';
   }
   if (code.includes('network')) {
@@ -99,6 +115,8 @@ module.exports = {
   canResendVerification,
   resendButtonLabel,
   startsResendCooldown,
+  shouldUseFirebaseEmail,
+  isTooManyEmails,
   shouldAutoSendVerification,
   storedVerificationSentAt,
   withVerificationSentAt,

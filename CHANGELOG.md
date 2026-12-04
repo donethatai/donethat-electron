@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Send the confirm-your-email and reset-password emails in DoneThat's own email style, through the backend, with links to DoneThat's own confirmation page instead of Firebase's. If the backend cannot send, Firebase's email goes out as before.
 - Open the macOS permission prompt or System Settings as soon as a recording source is switched on, instead of after the setting has been saved to the server; switching on a source that is already on but not allowed no longer saves anything.
 - Stop covering the screen with a spinner when the app saves its own version or timezone (on sign-in, including on the email confirmation screen); only changes you make show it.
 - Hide "Capture is limited" while setup holds recording: setup asks for those permissions itself.
