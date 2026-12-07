@@ -2035,6 +2035,11 @@ h6,
   color: var(--dt-color-text-default);
 }
 
+#signInView .auth-link[aria-disabled="true"] {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
 #signInView .auth-legal a,
 #signUpView .auth-legal a {
   color: inherit;
