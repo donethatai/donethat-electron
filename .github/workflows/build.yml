@@ -10,7 +10,74 @@ permissions:
   contents: read
 
 jobs:
+  # Tags the commit and creates the one draft release every upload job adds to. Each upload job
+  # used to create the draft itself when none existed, and two finishing at once made two drafts.
+  prepare_release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Ensure release runs from main
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" != "branch" ] || [ "${GITHUB_REF_NAME}" != "main" ]; then
+            echo "Releases must be run from the main branch. Current ref: ${GITHUB_REF_TYPE}/${GITHUB_REF_NAME}"
+            exit 1
+          fi
+
+      - name: Configure git for release tagging
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Push release tag
+        shell: bash
+        env:
+          RELEASE_TAG_TOKEN: ${{ github.token }}
+        run: |
+          # Checkout keeps no credentials, so only this step can push the release tag
+          basic=$(printf 'x-access-token:%s' "$RELEASE_TAG_TOKEN" | base64 -w0)
+          echo "::add-mask::$basic"
+          unset RELEASE_TAG_TOKEN
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0='http.https://github.com/.extraheader'
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+          node scripts/ensure-release-tag.js
+
+      - name: Create release token
+        id: release-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: donethatai
+          repositories: donethat-releases
+          permission-contents: write
+
+      - name: Create draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          # Same lookup electron-builder does before uploading, so a rerun reuses the draft
+          existing=$(gh api "repos/donethatai/donethat-releases/releases?per_page=100" \
+            --jq "[.[] | select(.tag_name == \"v$version\")] | length")
+          if [ "$existing" != "0" ]; then
+            echo "Release v$version already exists."
+          else
+            gh api -X POST repos/donethatai/donethat-releases/releases \
+              -f tag_name="v$version" -f name="$version" -F draft=true --jq '"Created draft \(.name)"'
+          fi
+
   build:
+    needs: prepare_release
     # contents: write pushes the release tag (scripts/ensure-release-tag.js);
     # id-token: write is the Azure OIDC login for Windows signing.
     permissions:
@@ -253,7 +320,7 @@ jobs:
 
   publish_win_arm64_signed:
     runs-on: windows-latest
-    needs: build_win_arm64_unpacked
+    needs: [prepare_release, build_win_arm64_unpacked]
     # Same as build: release tag push and Azure OIDC signing.
     permissions:
       contents: write
