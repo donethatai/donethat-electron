@@ -414,7 +414,7 @@ const LOCATION_NOTE_MESSAGES = {
   denied: 'Location access is off. Enable DoneThat in System Settings.',
   notDetermined: 'Location access has not been granted yet.',
   restricted: 'Location access is restricted on this machine.',
-  disabled: 'Nearby networks are not enabled for this account.',
+  disabled: 'Location (office vs remote) is not enabled for this account.',
   unknown: 'Couldn\'t read nearby networks.',
   unavailable: 'Couldn\'t read nearby networks.',
   noWifi: 'No Wi-Fi adapter found.',

@@ -1301,7 +1301,10 @@ signInForm.addEventListener("submit", (e) => {
     const email = (document.getElementById('signInEmail').value || '').trim();
     if (!email) return;
     sendingReset = true;
+    showResetPassword.textContent = 'Sending…';
+    showResetPassword.setAttribute('aria-disabled', 'true');
     setSignInNoMatch(false);
+    setSignInStepNote(null);
     sendPasswordReset(email)
       .then(() => {
         logAnalyticsEvent('password_reset_email_sent');
@@ -1316,6 +1319,8 @@ signInForm.addEventListener("submit", (e) => {
       })
       .finally(() => {
         sendingReset = false;
+        showResetPassword.textContent = 'Reset password';
+        showResetPassword.removeAttribute('aria-disabled');
       });
   });
 

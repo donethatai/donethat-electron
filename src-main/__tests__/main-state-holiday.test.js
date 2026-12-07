@@ -297,6 +297,9 @@ describe('pause timeout during a long holiday', () => {
 
   test('a manual timed pause still resumes during a holiday', () => {
     jest.useFakeTimers();
+    // Midday: a pause running past the holiday's 17:00 end is handed to the end-of-work-period
+    // pause instead, so starting it after 16:45 made this test fail.
+    jest.setSystemTime(createTestDate(new Date().getDay(), 12, 0));
     try {
       setHolidayViaIPC(longHolidayFrom(new Date(), 14));
       mainStateModule.stopStateValidation();

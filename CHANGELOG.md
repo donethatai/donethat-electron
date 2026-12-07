@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reset password reads "Sending…" and can't be clicked again while the email goes out (2.6.4).
+- Settings: Nearby networks is now "Your location (office vs remote)".
 - Reset password sits on the password step only, next to Back (was "Use a different email"), and sends the link straight to the address entered, with one line saying so; the separate reset screen is gone (2.6.3).
 - Start recording a new account when setup's "What DoneThat records" step is done instead of at the end of setup, with one capture 3 seconds later that shows the next screen (2.6.2). A sign-out, another account or a pause in those 3 seconds cancels it, and Finish does not capture again.
 - Hold recording for an account that just signed in until its settings have loaded (at most 90 seconds, then it records as usual), so a new account on a computer that already allows screen recording no longer records its setup screens.
