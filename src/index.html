@@ -289,9 +289,9 @@
                   Create an account
                 </button>
               </div>
-              <div class="flex items-center justify-between">
-                <a href="#" id="signInChangeEmail" class="auth-link hidden">
-                  Use a different email
+              <div id="signInPasswordLinks" class="flex items-center justify-between hidden">
+                <a href="#" id="signInChangeEmail" class="auth-link">
+                  Back
                 </a>
                 <a href="#" id="showResetPassword" class="auth-link ml-auto">
                   Reset password
@@ -435,46 +435,6 @@
       </div>
     </div>
 
-    <!-- Password Reset View (Hidden by default) -->
-    <div id="resetView" class="view-container hidden">
-      <div class="auth-page">
-        <div class="auth-header">
-          <img src="../resources/logomark.svg" alt="DoneThat" class="auth-logo auth-logo--light" />
-          <img src="../resources/logomark-dark.svg" alt="DoneThat" class="auth-logo auth-logo--dark" />
-        </div>
-        <div class="auth-container">
-          <div class="dt-card dt-card-page">
-            <form id="resetForm" class="auth-form" autocomplete="on">
-              <div>
-                <label for="resetEmail" class="dt-label">
-                  Email address
-                </label>
-                <input
-                  type="email"
-                  id="resetEmail"
-                  name="email"
-                  autocomplete="username email"
-                  required
-                  class="dt-input"
-                />
-              </div>
-              <div>
-                <button
-                  type="submit"
-                  class="dt-button dt-button--solid dt-button--full"
-                >
-                  Reset Password
-                </button>
-              </div>
-              <div class="text-center">
-                <a href="#" id="backToSignInFromReset" class="auth-link">Back to Sign In</a>
-              </div>
-            </form>
-          </div>
-        </div>
-      </div>
-    </div>
-    
     <!-- Dashboard View -->
     <div id="dashboardView" class="view-container hidden">
       <div class="dashboard-shell">
