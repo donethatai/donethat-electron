@@ -37,7 +37,6 @@ function hideModal() { try { hideBanner(); } catch (_) {} }
 
 const signInForm = document.getElementById("signInForm");
 const signUpForm = document.getElementById("signUpForm");
-const resetForm = document.getElementById("resetForm");
 const googleSignInBtn = document.getElementById("googleSignInBtn");
 const googleSignInLabel = document.getElementById("googleSignInLabel");
 const googleSignInIcon = document.getElementById("googleSignInIcon");
@@ -63,7 +62,6 @@ let googleSignInState = 'idle';
 const backToSignIn = document.getElementById("backToSignIn");
 
 const showResetPassword = document.getElementById("showResetPassword");
-const backToSignInFromReset = document.getElementById("backToSignInFromReset");
 
 let mfaResolver = null;
 let mfaSelectedHintIndex = 0;
@@ -1058,7 +1056,6 @@ function showSignInStep(step, method = null) {
   const passwordInput = document.getElementById('signInPassword');
   const passwordField = document.getElementById('signInPasswordField');
   const submit = document.getElementById('signInSubmit');
-  const changeEmail = document.getElementById('signInChangeEmail');
   signInForm.dataset.step = step;
   if (passwordField) passwordField.classList.toggle('hidden', !asksPassword);
   // A hidden required field would block the form: disabled, it is skipped.
@@ -1071,7 +1068,9 @@ function showSignInStep(step, method = null) {
     submit.disabled = false;
     submit.textContent = asksPassword ? 'Log in' : 'Continue';
   }
-  if (changeEmail) changeEmail.classList.toggle('hidden', !asksPassword);
+  // Back and Reset password only once the address is known: the reset goes straight to it.
+  const passwordLinks = document.getElementById('signInPasswordLinks');
+  if (passwordLinks) passwordLinks.classList.toggle('hidden', !asksPassword);
   setSignInNoMatch(false);
   setSignInStepNote(null);
 }
@@ -1092,7 +1091,7 @@ function setSignUpIntro(visible) {
 // A sign-in that needed a second factor or went through sign-up never cleared
 // them otherwise.
 function clearAuthForms() {
-  ['signInEmail', 'signInPassword', 'signUpEmail', 'signUpPassword', 'resetEmail', 'mfaCodeInput'].forEach((id) => {
+  ['signInEmail', 'signInPassword', 'signUpEmail', 'signUpPassword', 'mfaCodeInput'].forEach((id) => {
     const input = document.getElementById(id);
     if (input) input.value = '';
   });
@@ -1266,33 +1265,6 @@ signInForm.addEventListener("submit", (e) => {
       });
   });
   
-  // Handle password reset form submission
-  resetForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const email = document.getElementById("resetEmail").value;
-    
-    showSpinner();
-    sendPasswordReset(email)
-      .then(() => {
-        // Clear input field
-        document.getElementById("resetEmail").value = "";
-        hideSpinner();
-        logAnalyticsEvent('password_reset_email_sent');
-        showBanner("Password reset email sent. Check your inbox.", { title: 'Email Sent' });
-        // Through the navigator, so the app knows sign-in is showing again.
-        resetSignInToEmail();
-        navigateToView('signin');
-      })
-      .catch((error) => {
-        hideSpinner();
-        logAnalyticsEvent('password_reset_error', {
-          error_code: error.code,
-          error_message: error.message
-        });
-        showBanner(getErrorMessage(error), { title: 'Password Reset Error', sticky: true });
-      });
-  });
-  
   // From "no account, or wrong password" (the backend could not say which):
   // sign up with exactly what was typed, so one more click creates the account.
   const signInCreateAccount = document.getElementById('signInCreateAccount');
@@ -1320,12 +1292,31 @@ signInForm.addEventListener("submit", (e) => {
     signInEmail.focus();
   });
 
-  // Toggle to show the password reset view
+  // Reset password, on the password step: the link goes straight to the address entered, and a
+  // line under the form says so.
+  let sendingReset = false;
   showResetPassword.addEventListener("click", (e) => {
     e.preventDefault();
-    leaveAuthScreen();
-    carryEmail('signInEmail', 'resetEmail');
-    navigateToView('reset');
+    if (sendingReset) return;
+    const email = (document.getElementById('signInEmail').value || '').trim();
+    if (!email) return;
+    sendingReset = true;
+    setSignInNoMatch(false);
+    sendPasswordReset(email)
+      .then(() => {
+        logAnalyticsEvent('password_reset_email_sent');
+        setSignInStepNote(`Reset link sent to ${email}.`);
+      })
+      .catch((error) => {
+        logAnalyticsEvent('password_reset_error', {
+          error_code: error.code,
+          error_message: error.message
+        });
+        showBanner(getErrorMessage(error), { title: 'Password Reset Error', sticky: true });
+      })
+      .finally(() => {
+        sendingReset = false;
+      });
   });
 
   // Toggle password visibility helpers
@@ -1458,13 +1449,6 @@ signInForm.addEventListener("submit", (e) => {
         // Stop the auth server on error too
         ipcRenderer.invoke('auth:google-signin-cancel');
       });
-  });
-  
-  // Toggle to go back to the sign-in view from the password reset view
-  backToSignInFromReset.addEventListener("click", (e) => {
-    e.preventDefault();
-    leaveAuthScreen();
-    navigateToView('signin');
   });
   
   // Helper function for complete logout cleanup

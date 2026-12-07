@@ -1437,7 +1437,6 @@ const signInView = document.getElementById("signInView");
 const mfaChallengeView = document.getElementById("mfaChallengeView");
 const verifyEmailView = document.getElementById("verifyEmailView");
 const signUpView = document.getElementById("signUpView");
-const resetView = document.getElementById("resetView");
 const dashboardView = document.getElementById("dashboardView");
 
 /** Chromium focuses the first tabbable node when the BrowserWindow gains focus; blur after that frame so the top bar does not stay focused (e.g. Setup). */
@@ -1533,9 +1532,6 @@ function navigateToView(viewName) {
     case 'signup':
       viewToShow = signUpView;
       break;
-    case 'reset':
-      viewToShow = resetView;
-      break;
     default:
       viewName = isAuthenticated() ? 'dashboard' : 'signin';
       viewToShow = viewName === 'dashboard' ? dashboardView : signInView;
@@ -1558,7 +1554,7 @@ function navigateToView(viewName) {
   viewToShow.classList.remove('hidden');
 
   const appTopbar = document.getElementById('appTopbar');
-  const isAuthScreen = (viewName === 'signin' || viewName === 'signup' || viewName === 'reset' || viewName === 'mfa' || viewName === 'verify-email');
+  const isAuthScreen = (viewName === 'signin' || viewName === 'signup' || viewName === 'mfa' || viewName === 'verify-email');
   if (appTopbar) {
     const shouldHideTopbar = isAuthScreen;
     if (shouldHideTopbar) appTopbar.classList.add('hidden');
@@ -2275,7 +2271,7 @@ function hideBlockingSpinner() {
 function updateTopbarVisibility() {
   const appTopbar = document.getElementById('appTopbar');
   const currentView = getCurrentView();
-  const isAuthScreen = (currentView === 'signin' || currentView === 'signup' || currentView === 'reset' || currentView === 'mfa' || currentView === 'verify-email');
+  const isAuthScreen = (currentView === 'signin' || currentView === 'signup' || currentView === 'mfa' || currentView === 'verify-email');
   
   if (appTopbar) {
     const shouldHideTopbar = isAuthScreen;

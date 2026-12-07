@@ -1893,7 +1893,6 @@ h6,
 #signInView .auth-container,
 #signUpView .auth-container,
 #mfaChallengeView .auth-container,
-#resetView .auth-container,
 #verifyEmailView .auth-container {
   max-width: 448px;
 }
@@ -1934,7 +1933,6 @@ h6,
 #signInView .dt-card-page,
 #signUpView .dt-card-page,
 #mfaChallengeView .dt-card-page,
-#resetView .dt-card-page,
 #verifyEmailView .dt-card-page {
   border-radius: var(--dt-radius-xl);
   padding: var(--dt-space-8) var(--dt-space-6);
@@ -1945,7 +1943,6 @@ h6,
 #signInView .auth-form,
 #signUpView .auth-form,
 #mfaChallengeView .auth-form,
-#resetView .auth-form,
 #verifyEmailView .auth-form {
   display: flex;
   flex-direction: column;
@@ -1955,7 +1952,6 @@ h6,
 #signInView .dt-label,
 #signUpView .dt-label,
 #mfaChallengeView .dt-label,
-#resetView .dt-label,
 #verifyEmailView .dt-label {
   font-weight: var(--dt-font-weight-medium);
   color: var(--dt-color-text-muted);
@@ -1968,8 +1964,7 @@ h6,
 
 #signInView .dt-input,
 #signUpView .dt-input,
-#mfaChallengeView .dt-input,
-#resetView .dt-input {
+#mfaChallengeView .dt-input {
   border-radius: var(--dt-radius-lg);
   padding: 12px 16px;
 }
@@ -1993,7 +1988,6 @@ h6,
 #signInView .dt-button--solid,
 #signUpView .dt-button--solid,
 #mfaChallengeView .dt-button--solid,
-#resetView .dt-button--solid,
 #verifyEmailView .dt-button--solid {
   border-radius: var(--dt-radius-lg);
   min-height: 48px;
@@ -2002,8 +1996,7 @@ h6,
 
 #signInView .dt-button--secondary:not(.dt-button--full),
 #signUpView .dt-button--secondary:not(.dt-button--full),
-#mfaChallengeView .dt-button--secondary:not(.dt-button--full),
-#resetView .dt-button--secondary:not(.dt-button--full) {
+#mfaChallengeView .dt-button--secondary:not(.dt-button--full) {
   border-radius: var(--dt-radius-lg);
   min-height: 48px;
   padding: 12px 16px;
@@ -2028,7 +2021,6 @@ h6,
 #signInView .auth-link,
 #signUpView .auth-link,
 #mfaChallengeView .auth-link,
-#resetView .auth-link,
 #verifyEmailView .auth-link {
   font-size: var(--dt-font-size-sm);
   font-weight: var(--dt-font-weight-medium);
@@ -2039,7 +2031,6 @@ h6,
 #signInView .auth-link:hover,
 #signUpView .auth-link:hover,
 #mfaChallengeView .auth-link:hover,
-#resetView .auth-link:hover,
 #verifyEmailView .auth-link:hover {
   color: var(--dt-color-text-default);
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reset password sits on the password step only, next to Back (was "Use a different email"), and sends the link straight to the address entered, with one line saying so; the separate reset screen is gone.
 - Start recording a new account when its privacy step in setup is done instead of at the end of setup, with one capture 3 seconds later that shows the next screen (2.6.2). A sign-out, another account or a pause in those 3 seconds cancels it, and Finish does not capture again.
 - Hold recording for an account that just signed in until its settings have loaded (at most 90 seconds, then it records as usual), so a new account on a computer that already allows screen recording no longer records its setup screens.
 - Start recording as soon as screen recording is allowed from setup, without waiting for the next check.
