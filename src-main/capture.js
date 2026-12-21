@@ -1102,11 +1102,46 @@ async function postCloudPayload(payload, idToken) {
   return { retryable: response.status === 429 || response.status >= 500 };
 }
 
+// Uploads that fail on the network or a 5xx/429 in a row. Auth failures have
+// their own path (auth-error), so they neither count nor reset the streak.
+const UPLOAD_FAILURE_NOTIFY_THRESHOLD = 3;
+// The banner also goes out as an OS notification when the window is not
+// focused, so a flaky network must not repeat it every few cycles.
+const UPLOAD_FAILURE_NOTIFY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+let consecutiveUploadFailures = 0;
+let uploadFailureNotifiedAt = null;
+
+/** Notifies once per streak, when it reaches the threshold (about 15 minutes at the default interval), and at most once per cooldown. */
+function noteUploadFailure() {
+  consecutiveUploadFailures += 1;
+  if (consecutiveUploadFailures !== UPLOAD_FAILURE_NOTIFY_THRESHOLD) return;
+  log.warn(`[capture] ${consecutiveUploadFailures} capture uploads in a row failed`);
+  const now = Date.now();
+  if (uploadFailureNotifiedAt !== null && now - uploadFailureNotifiedAt < UPLOAD_FAILURE_NOTIFY_COOLDOWN_MS) return;
+  if (!mainWindowRef || mainWindowRef.isDestroyed?.()) return;
+  uploadFailureNotifiedAt = now;
+  try {
+    mainWindowRef.webContents.send('request-notification', {
+      id: 'upload-failing',
+      title: "Can't reach DoneThat",
+      message: "Your activity isn't being saved. Check your VPN, firewall or connection.",
+      sticky: false
+    });
+  } catch (_) {}
+}
+
+function resetUploadFailureStreak() {
+  consecutiveUploadFailures = 0;
+}
+
 const uploadRetryQueue = createUploadRetryQueue({
   getIdToken: () => (getIdTokenFunction ? getIdTokenFunction() : null),
   send: async (payload, idToken) => {
     const outcome = await postCloudPayload(payload, idToken);
-    if (outcome.sent) return 'sent';
+    if (outcome.sent) {
+      resetUploadFailureStreak();
+      return 'sent';
+    }
     if (outcome.retryable || outcome.tokenExpired) return 'retry';
     return 'drop';
   }
@@ -1166,6 +1201,7 @@ async function _sendToServer(idToken, screenshots, inputData = {}, previousScree
       const outcome = await postCloudPayload(payload, idToken);
 
       if (outcome.sent) {
+        resetUploadFailureStreak();
         uploadRetryQueue.flush().catch(() => {});
         return true;
       }
@@ -1185,7 +1221,11 @@ async function _sendToServer(idToken, screenshots, inputData = {}, previousScree
         return { authError: true };
       }
       if (outcome.retryable) {
+        noteUploadFailure();
         uploadRetryQueue.enqueue(payload, idToken);
+      } else {
+        // Any other 4xx: the server was reached, so this is not a connection problem.
+        resetUploadFailureStreak();
       }
       return false;
     }
@@ -1780,6 +1820,7 @@ function captureNow() {
  */
 function clearAccountCaptureState() {
   uploadRetryQueue.clear();
+  resetUploadFailureStreak();
   clearPreviousScreenshots();
   clearCompletedCycleTelemetry();
 }
