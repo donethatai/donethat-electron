@@ -18,6 +18,7 @@ This means the release version and the source tag are locked together by the rel
 ## Release Workflow Guardrails
 
 - The GitHub Actions release workflow runs only from the `main` branch.
+- Its signing and publish secrets live in the `release` environment, which only `main` can use, so a workflow on another branch cannot read them.
 - The workflow checks out the full git history so tags can be validated and pushed.
 - GitHub Actions configures a dedicated bot identity for release tagging.
 - Platform upload commands all run through the same tag-guarded release flow.
