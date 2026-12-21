@@ -168,6 +168,7 @@ This document explains the DoneThat Desktop app to autonomous coding agents. It 
 
 Codex reviews every pull request. Treat these as P1 or higher:
 
+- A vulnerability in any OWASP Top 10 class in the changed code (for example broken access control, injection, SSRF, unsafe configuration), or a new or changed workflow file that could expose CI secrets or run untrusted code.
 - Screenshots or audio written to disk outside the opt-in capture dump (`src-main/captureDump.js`), logged, or kept or uploaded beyond what the current capture cycle needs. One exception: a cycle whose cloud upload failed is kept in memory by `src-main/uploadRetry.js` (at most 3 cycles, 30 minutes, same account) and resent unchanged; widening those bounds or persisting the queue is still P1.
 - Capture data (screenshots, audio, window titles, Wi-Fi names) sent to a host not listed in `docs/DATA_FLOW.md`, raw captures sent to DoneThat on the local-processing path, or Sentry `attachScreenshot` / `sendDefaultPii` turned on.
 - A secret, key, token or password in the code, a log line or a committed `.env`. The Firebase web config in `firebase-config.js` (see `SECURITY.md`) and the Sentry DSN are public client identifiers, not secrets.
