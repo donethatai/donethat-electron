@@ -7,8 +7,8 @@ This project uses third-party open-source dependencies. All production dependenc
 | License | Count |
 |---------|-------|
 | MIT | 275 |
-| Apache-2.0 | 72 |
-| ISC | 60 |
+| Apache-2.0 | 73 |
+| ISC | 59 |
 | BSD-3-Clause | 15 |
 | BlueOak-1.0.0 | 11 |
 | BSD-2-Clause | 3 |
