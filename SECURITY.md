@@ -2,7 +2,7 @@
 
 This covers vulnerabilities in the desktop client source code in this repository.
 
-We use Aikido to monitor dependency and repository security issues as part of ongoing maintenance.
+Every pull request is checked for new security issues in the code (Opengrep) and newly added vulnerable dependencies (OSV-Scanner). Dependabot alerts track vulnerabilities in existing dependencies, and GitHub secret scanning watches for leaked credentials.
 
 Firebase web API keys in `firebase-config.js` are public client identifiers, not secrets. Protect Firebase/GCP access with API key restrictions, Firebase Auth, Firestore/Storage rules, callable-function auth checks, and regular console-side rule reviews rather than by hiding the web key in the desktop bundle.
 
