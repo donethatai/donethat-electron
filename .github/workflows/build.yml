@@ -13,6 +13,7 @@ jobs:
   # Tags the commit and creates the one draft release every upload job adds to. Each upload job
   # used to create the draft itself when none existed, and two finishing at once made two drafts.
   prepare_release:
+    environment: release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -77,6 +78,7 @@ jobs:
           fi
 
   build:
+    environment: release
     needs: prepare_release
     # contents: write pushes the release tag (scripts/ensure-release-tag.js);
     # id-token: write is the Azure OIDC login for Windows signing.
@@ -319,6 +321,7 @@ jobs:
           if-no-files-found: error
 
   publish_win_arm64_signed:
+    environment: release
     runs-on: windows-latest
     needs: [prepare_release, build_win_arm64_unpacked]
     # Same as build: release tag push and Azure OIDC signing.
