@@ -105,8 +105,9 @@
     "electron-liquid-glass": "^1.1.1"
   },
   "overrides": {
+    "@grpc/grpc-js": "1.14.7",
     "js-yaml": "4.3.2",
-    "tar": "7.5.22"
+    "tar": "7.5.24"
   },
   "build": {
     "appId": "com.donethat.app",
