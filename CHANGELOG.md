@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tell the user "Can't reach DoneThat" when three capture uploads in a row fail on the network or a server error (VPN, firewall, offline), instead of silently recording nothing.
 - Reset password reads "Sending…" and can't be clicked again while the email goes out (2.6.4).
 - Settings: Nearby networks is now "Your location (office vs remote)".
 - Reset password sits on the password step only, next to Back (was "Use a different email"), and sends the link straight to the address entered, with one line saying so; the separate reset screen is gone (2.6.3).

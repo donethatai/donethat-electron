@@ -24,6 +24,7 @@ function statusResponse(status, body = {}) {
 describe('cloud upload retry', () => {
   let capture
   let log
+  let mainWindow
 
   beforeEach(() => {
     jest.resetModules()
@@ -46,12 +47,13 @@ describe('cloud upload retry', () => {
     }))
     jest.doMock('get-windows', () => ({ activeWindow: jest.fn(async () => null), openWindows: jest.fn(async () => []) }))
     jest.doMock('../captureNetworks', () => ({ getLastAuthorization: jest.fn(() => 'unknown') }))
-    jest.doMock('../captureScreenshots', () => ({ PREVIOUS_SCREENSHOT_SCALE_FACTOR: 1 }))
+    jest.doMock('../captureScreenshots', () => ({ PREVIOUS_SCREENSHOT_SCALE_FACTOR: 1, clearPreviousScreenshots: jest.fn() }))
     capture = require('../capture')
     capture.setCaptureInterval(5)
     capture.__test__.setFetchForTests(mockFetch)
+    mainWindow = { isDestroyed: () => false, once: jest.fn(), removeListener: jest.fn(), webContents: { send: jest.fn(), executeJavaScript: jest.fn(async () => false) } }
     capture.initCapture(
-      { isDestroyed: () => false, once: jest.fn(), removeListener: jest.fn(), webContents: { send: jest.fn(), executeJavaScript: jest.fn(async () => false) } },
+      mainWindow,
       jest.fn(),
       () => token('alice'),
       () => false,
@@ -113,5 +115,109 @@ describe('cloud upload retry', () => {
     mockFetch.mockResolvedValueOnce(statusResponse(400, { error: 'no_valid_data' }))
     expect(await capture.__test__.sendToServer(token('alice'), [], {}, null, null)).toBe(false)
     expect(capture.__test__.uploadRetryQueue.size()).toBe(0)
+  })
+
+  describe('upload failure notification', () => {
+    const send = () => capture.__test__.sendToServer(token('alice'), [], {}, null, null)
+    const failingNotices = () => mainWindow.webContents.send.mock.calls
+      .filter(([channel, payload]) => channel === 'request-notification' && payload?.id === 'upload-failing')
+
+    test('notifies once when the third upload in a row fails on the network', async () => {
+      mockFetch.mockRejectedValue(networkError())
+      await send()
+      await send()
+      expect(failingNotices()).toHaveLength(0)
+      await send()
+      expect(failingNotices()).toEqual([['request-notification', {
+        id: 'upload-failing',
+        title: "Can't reach DoneThat",
+        message: "Your activity isn't being saved. Check your VPN, firewall or connection.",
+        sticky: false
+      }]])
+      await send()
+      await send()
+      expect(failingNotices()).toHaveLength(1)
+    })
+
+    test('5xx counts toward the streak', async () => {
+      mockFetch.mockResolvedValue(statusResponse(503))
+      await send()
+      await send()
+      await send()
+      expect(failingNotices()).toHaveLength(1)
+    })
+
+    test('a successful upload resets the streak, so the next outage notifies again', async () => {
+      mockFetch.mockRejectedValueOnce(networkError()).mockRejectedValueOnce(networkError())
+      await send()
+      await send()
+      mockFetch.mockResolvedValueOnce(okResponse())
+      await send()
+      mockFetch.mockRejectedValue(networkError())
+      await send()
+      await send()
+      expect(failingNotices()).toHaveLength(0)
+      await send()
+      expect(failingNotices()).toHaveLength(1)
+    })
+
+    test('a flaky network notifies at most once per 6 hours', async () => {
+      const start = Date.now()
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(start)
+      const outage = async () => {
+        mockFetch.mockRejectedValue(networkError())
+        await send()
+        await send()
+        await send()
+        mockFetch.mockResolvedValueOnce(okResponse())
+        await send()
+      }
+      try {
+        await outage()
+        expect(failingNotices()).toHaveLength(1)
+        nowSpy.mockReturnValue(start + 5 * 60 * 60 * 1000)
+        await outage()
+        expect(failingNotices()).toHaveLength(1)
+        nowSpy.mockReturnValue(start + 6 * 60 * 60 * 1000)
+        await outage()
+        expect(failingNotices()).toHaveLength(2)
+      } finally {
+        nowSpy.mockRestore()
+      }
+    })
+
+    test('a successful queued retry also resets the streak', async () => {
+      mockFetch.mockRejectedValueOnce(networkError()).mockRejectedValueOnce(networkError())
+      await send()
+      await send()
+      mockFetch.mockResolvedValue(okResponse())
+      await capture.__test__.uploadRetryQueue.flush()
+      mockFetch.mockRejectedValue(networkError())
+      await send()
+      await send()
+      expect(failingNotices()).toHaveLength(0)
+    })
+
+    test('auth failures neither count nor reset the streak', async () => {
+      mockFetch.mockRejectedValueOnce(networkError()).mockRejectedValueOnce(networkError())
+      await send()
+      await send()
+      mockFetch.mockResolvedValueOnce(statusResponse(403))
+      await send()
+      expect(failingNotices()).toHaveLength(0)
+      mockFetch.mockRejectedValueOnce(networkError())
+      await send()
+      expect(failingNotices()).toHaveLength(1)
+    })
+
+    test('signing out resets the streak', async () => {
+      mockFetch.mockRejectedValue(networkError())
+      await send()
+      await send()
+      capture.clearAccountCaptureState()
+      await send()
+      await send()
+      expect(failingNotices()).toHaveLength(0)
+    })
   })
 })
