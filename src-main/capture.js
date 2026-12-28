@@ -13,6 +13,7 @@ const { ipcMain, powerMonitor } = require('electron');
 const { default: Store } = require('electron-store');
 const { isLocalProcessingAvailable, getLocalProvider, processDataLocally } = require('./processLocal');
 const { applyAppExclusionsToDetailedScreenshots } = require('./appExclusionMasking');
+const { isMaskingRulesUnreadable } = require('./maskingRules');
 const { applyImageDiffBoundingBoxes } = require('./imageDiff');
 const { saveCaptureDump, appendCaptureDump } = require('./captureDump');
 const { createUploadRetryQueue, describeSendError } = require('./uploadRetry');
@@ -974,8 +975,12 @@ async function collectInputData(resetBuffers = true, options = {}) {
       }
       resetFailureStreak('windows');
     } catch (error) {
-      captureErrors.windows = true;
-      log.error('Error capturing window data:', error);
+      if (isMaskingRulesUnreadable(error)) {
+        notifyMaskingRulesUnreadable();
+      } else {
+        captureErrors.windows = true;
+        log.error('Error capturing window data:', error);
+      }
     }
   }
   
@@ -1132,6 +1137,26 @@ function noteUploadFailure() {
 
 function resetUploadFailureStreak() {
   consecutiveUploadFailures = 0;
+}
+
+const MASKING_RULES_NOTIFY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+let maskingRulesNotifiedAt = null;
+
+/** Says why screenshots and active applications are missing, at most once per cooldown. */
+function notifyMaskingRulesUnreadable() {
+  log.warn('[capture] Masking rules cannot be read: no screenshots or window data this cycle');
+  const now = Date.now();
+  if (maskingRulesNotifiedAt !== null && now - maskingRulesNotifiedAt < MASKING_RULES_NOTIFY_COOLDOWN_MS) return;
+  if (!mainWindowRef || mainWindowRef.isDestroyed?.()) return;
+  maskingRulesNotifiedAt = now;
+  try {
+    mainWindowRef.webContents.send('request-notification', {
+      id: 'masking-rules-unreadable',
+      title: "Screenshots aren't being used",
+      message: "DoneThat can't read your masking rules. Unlock this computer's keychain, then restart DoneThat.",
+      sticky: true
+    });
+  } catch (_) {}
 }
 
 const uploadRetryQueue = createUploadRetryQueue({
@@ -1412,23 +1437,23 @@ async function captureAndSend(idToken) {
 }
 
 /**
- * Masks excluded apps out of this cycle's screenshots. On the on-device path the
- * screenshots are OCR'd into text, so a failed mask must not fall back to the
- * unmasked images there: the cycle goes without screenshots instead.
- * @returns {Promise<Array>} Masked screenshot entries, or [] when masking failed on the bundled path
+ * Masks excluded apps out of this cycle's screenshots. When masking fails, the cycle
+ * goes without screenshots. The on-device path OCRs them into text, so there masking
+ * that could not be applied (no window or display data) counts as a failure too.
+ * @returns {Promise<Array>} Masked screenshot entries, or [] when masking failed
  */
 async function maskScreenshotsForCycle(detailedScreenshots, localProvider) {
-  const failClosed = localProvider === 'bundled';
+  const isBundled = localProvider === 'bundled';
   try {
-    const masked = await applyAppExclusionsToDetailedScreenshots(detailedScreenshots, { throwOnError: failClosed });
+    const masked = await applyAppExclusionsToDetailedScreenshots(detailedScreenshots, { throwOnError: isBundled });
     if (Array.isArray(masked)) return masked;
     log.warn('[capture] App exclusion masking returned no screenshot list');
   } catch (error) {
     log.warn('Error applying app exclusions to screenshots:', error?.name || 'Error');
+    if (isMaskingRulesUnreadable(error)) notifyMaskingRulesUnreadable();
   }
-  if (!failClosed) return detailedScreenshots;
   if (detailedScreenshots.length > 0) {
-    log.warn(`[capture] Dropping ${detailedScreenshots.length} screenshot(s) this cycle: app exclusion masking failed on the on-device path`);
+    log.warn(`[capture] Dropping ${detailedScreenshots.length} screenshot(s) this cycle: app exclusion masking failed`);
   }
   return [];
 }

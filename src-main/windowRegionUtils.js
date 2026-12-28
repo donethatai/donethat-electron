@@ -130,11 +130,12 @@ function calculateVisibleRegion(window, allWindows, screenBounds, display) {
  * @param {Array} maskRegions Array of rectangles [{x, y, width, height}]
  * @param {Object} screenBounds Screen bounds with width and height
  * @returns {Promise<string>} Masked image as data URL
+ * @throws when the mask cannot be drawn, never returning the image as it was
  */
 async function applyMaskToImage(imageDataUrl, maskRegions, screenBounds) {
   try {
     if (!maskRegions || maskRegions.length === 0) return imageDataUrl
-    if (!screenBounds?.width || !screenBounds?.height) return imageDataUrl
+    if (!screenBounds?.width || !screenBounds?.height) throw new Error('No screen bounds to place the mask')
     const base64Data = imageDataUrl.replace(/^data:image\/\w+;base64,/, '')
     const buffer = Buffer.from(base64Data, 'base64')
     const img = await Jimp.read(buffer)
@@ -160,7 +161,7 @@ async function applyMaskToImage(imageDataUrl, maskRegions, screenBounds) {
     return `data:image/jpeg;base64,${maskedBuffer.toString('base64')}`
   } catch (error) {
     log.error('Error in applyMaskToImage:', error)
-    return imageDataUrl
+    throw error
   }
 }
 
