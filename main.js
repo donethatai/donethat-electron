@@ -538,6 +538,7 @@ function registerGlobalShortcut() {
         if (!overlayWindow || overlayWindow.isDestroyed()) {
           createOverlayWindow();
         }
+        if (!overlayWindow) return;
         if (overlayWindow.isVisible()) {
           hideOverlayWithoutFocusingMain();
         } else {
@@ -2774,6 +2775,7 @@ ipcMain.on('overlay:toggle', () => {
     if (!overlayWindow || overlayWindow.isDestroyed()) {
       createOverlayWindow();
     }
+    if (!overlayWindow) return;
     
     // Check if overlay is currently visible
     if (overlayWindow.isVisible()) {
@@ -2800,6 +2802,7 @@ ipcMain.on('overlay:show-if-hidden', (event, opts) => {
     const hasValidAccess = stateManager?.hasValidAccess();
     if (!isAuthenticated || !hasValidAccess) return;
     if (!overlayWindow || overlayWindow.isDestroyed()) createOverlayWindow();
+    if (!overlayWindow) return;
     if (!overlayWindow.isVisible()) {
       // Never touch the main window here: if it is open it stays open, if it is
       // hidden it stays hidden. Only hand focus back to main if it actually has it.
@@ -3761,7 +3764,8 @@ function createWindow() {
 
 // Minimal overlay window setup
 function createOverlayWindow() {
-  if (!overlayWindow) {
+  // The page can still ask for it while the app quits; a window made then would keep the app running.
+  if (!overlayWindow && !app.isQuitting) {
     const isPlatformMac = process.platform === 'darwin';
     // Compute an initial position explicitly to avoid Electron's default centering
     const margin = 16;
@@ -3965,6 +3969,7 @@ function showOverlayOnCurrentSpace(opts = {}) {
     if (!overlayWindow || overlayWindow.isDestroyed()) {
       createOverlayWindow();
     }
+    if (!overlayWindow) return;
     positionOverlayWindow();
     if (process.platform === 'darwin') {
       // First half of the Space workaround from 5a54fc6; hideOverlayWindow()
