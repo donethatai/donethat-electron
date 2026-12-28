@@ -3,6 +3,7 @@ const log = require('electron-log');
 const path = require('path');
 const { encryptData, decryptData, decryptDataWithRetry, isLegacyEncryptedData } = require('./encryption');
 const { default: Store } = require('electron-store');
+const { readMaskingRules, writeMaskingRules, isMaskingRulesUnreadable } = require('./maskingRules');
 const linuxAutostart = require('./linuxAutostart');
 const { recordSignal } = require('./telemetry');
 const { canRestoreFinishDayPause } = require('./finishDayPause');
@@ -465,6 +466,18 @@ function safeStoreOperation(operation, errorContext) {
   }
 }
 
+/** The masking rules on this computer, or null when they cannot be read. */
+function readStoredMaskingRules() {
+  if (!store) return [];
+  try {
+    return readMaskingRules(store);
+  } catch (error) {
+    if (!isMaskingRulesUnreadable(error)) throw error;
+    log.warn(error.message);
+    return null;
+  }
+}
+
 function isManualPauseAllowed() {
   return managedAppSettings.recording.manualPauseEnabled !== false;
 }
@@ -482,11 +495,14 @@ function applyManagedAppSettings(rawSettings = null, { adjust = true } = {}) {
     const exclusionConfig = managedAppSettings.capture.appExclusions;
     safeStoreOperation(() => {
       if (!store) return;
-      const existing = normalizeManagedAppExclusions(store.get('appExclusions') || []);
-      const nextExclusions = exclusionConfig.mode === 'minimum'
-        ? mergeMinimumAppExclusions(existing, exclusionConfig.entries)
-        : exclusionConfig.entries;
-      store.set('appExclusions', nextExclusions);
+      if (exclusionConfig.mode !== 'minimum') {
+        writeMaskingRules(store, exclusionConfig.entries);
+        return;
+      }
+      const existing = readStoredMaskingRules();
+      // Never written over: screenshots are dropped until the list can be read again.
+      if (!existing) return;
+      writeMaskingRules(store, mergeMinimumAppExclusions(normalizeManagedAppExclusions(existing), exclusionConfig.entries));
     }, 'apply managed app exclusions');
   }
 
@@ -2339,13 +2355,8 @@ function setupIPCHandlers() {
   // App exclusions handlers
   ipcMain.handle('get-app-exclusions', async (event) => {
     try {
-      const exclusions = safeStoreOperation(() => {
-        if (store) {
-          return store.get('appExclusions') || [];
-        } else {
-          return [];
-        }
-      }, 'get app exclusions');
+      const exclusions = readStoredMaskingRules();
+      if (!exclusions) throw new Error('The masking rules on this computer cannot be read');
       return { success: true, exclusions };
     } catch (error) {
       log.error('Error getting app exclusions:', error);
@@ -2396,7 +2407,7 @@ function setupIPCHandlers() {
         : normalizedExclusions;
       safeStoreOperation(() => {
         if (store) {
-          store.set('appExclusions', mergedExclusions);
+          writeMaskingRules(store, mergedExclusions);
         } else {
           throw new Error('Store not initialized');
         }
@@ -2415,15 +2426,11 @@ function setupIPCHandlers() {
       const { captureScreenshotDetailed } = require('./captureScreenshots');
 
       // Check if exclusions are configured
-      const exclusions = safeStoreOperation(() => {
-        if (store) {
-          return store.get('appExclusions') || [];
-        } else {
-          return [];
-        }
-      }, 'get app exclusions for test');
-
-      if (!exclusions || exclusions.length === 0) {
+      const exclusions = readStoredMaskingRules();
+      if (!exclusions) {
+        return { success: false, message: "Your masking rules can't be read, so no screenshots are used. Unlock this computer's keychain, then restart DoneThat." };
+      }
+      if (exclusions.length === 0) {
         return { success: false, message: 'No app exclusions configured' };
       }
 
@@ -2435,12 +2442,15 @@ function setupIPCHandlers() {
 
       // Check if we have permission to access windows
       const hasPermission = await windowsCapture.checkPermissions('test-app-exclusions');
-      if (!hasPermission) {
+      if (!hasPermission && process.platform === 'darwin') {
         return { success: false, message: 'Window tracking permission is not granted. Please enable "Active applications" in Required permissions and grant system permission.' };
       }
 
       // Apply masking (this will load exclusions from store and gather all needed data, including window enumeration)
       const maskedEntries = await applyAppExclusionsToDetailedScreenshots(screenshots);
+      if (maskedEntries.length === 0) {
+        return { success: false, message: 'Masking failed, so these screenshots would not be used' };
+      }
       const maskedScreenshots = maskedEntries.map((entry) => entry.imageDataUrl);
 
       // Scale down to thumbnails (max 200px width)

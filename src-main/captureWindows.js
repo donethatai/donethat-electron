@@ -1,6 +1,7 @@
 const log = require('electron-log')
 const { activeWindow, openWindows } = require('get-windows')
 const { systemPreferences, ipcMain, app, screen } = require('electron')
+const { loadMaskingRules } = require('./maskingRules')
 const { recordPermissionCheck, recordActiveWindowProbeTimeout, recordWindowHelperRun, recordWindowHelperInFlight } = require('./telemetry')
 
 /**
@@ -819,6 +820,7 @@ function shouldIgnoreActivity(window, excludedApps) {
  * Process timeline data into a more usable format
  * @param {Array} timeline Raw timeline data
  * @returns {Array} Processed timeline data with window usage periods
+ * @throws when the masking rules cannot be read, so nobody can tell which windows to leave out
  */
 async function processTimelineData(timeline) {
   if (!timeline || !Array.isArray(timeline) || timeline.length === 0) {
@@ -870,23 +872,8 @@ async function processTimelineData(timeline) {
   }
   
   // Filter out windows with ignoreActivity flag set
-  try {
-    const { default: Store } = await import('electron-store')
-    const { app } = require('electron')
-    const store = new Store({ name: 'donethat-config', cwd: app.getPath('userData') })
-    const exclusions = store.get('appExclusions') || []
-    
-    if (exclusions && exclusions.length > 0) {
-      return windows.filter(windowPeriod => {
-        return !shouldIgnoreActivity(windowPeriod, exclusions)
-      })
-    }
-  } catch (error) {
-    // Non-critical: if exclusion filtering fails, continue with all window data
-    log.warn('Error filtering ignored activity from window data:', error)
-  }
-  
-  return windows
+  const exclusions = loadMaskingRules()
+  return windows.filter((windowPeriod) => !shouldIgnoreActivity(windowPeriod, exclusions))
 }
 
 /**
@@ -911,9 +898,10 @@ function getCurrentInterval() {
  * @returns {Promise<Array>} Array of window objects with appName, title, executable, bounds, screen, sorted by z-order
  */
 async function getAllVisibleWindows() {  
-  // Check permissions
+  // Only macOS has a permission for this. Elsewhere a failed check just means that no
+  // window is active (desktop in front), and masking still needs the other windows.
   const hasPerm = await checkPermissions('window-enumeration')
-  if (!hasPerm) {
+  if (!hasPerm && process.platform === 'darwin') {
     return []
   }
   

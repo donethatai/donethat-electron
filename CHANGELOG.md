@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Make masking stricter: a cycle goes without screenshots when a mask cannot be drawn or your masking rules cannot be read (DoneThat then tells you why), rules are stored encrypted where the computer has a keychain, masking works on Windows and Linux when no window is active, and logs no longer name masked apps.
 - Tell the user "Can't reach DoneThat" when three capture uploads in a row fail on the network or a server error (VPN, firewall, offline), instead of silently recording nothing.
 - Reset password reads "Sending…" and can't be clicked again while the email goes out (2.6.4).
 - Settings: Nearby networks is now "Your location (office vs remote)".

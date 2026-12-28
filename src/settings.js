@@ -880,9 +880,10 @@ async function syncAppExclusionsFromSettings(settingsExclusions, managedConfig) 
     const migrated = await ipcRenderer.invoke('get-app-exclusions-migrated');
     if (!migrated?.migrated) {
       const local = await ipcRenderer.invoke('get-app-exclusions');
-      const localExclusions = (local && local.success && Array.isArray(local.exclusions))
-        ? local.exclusions
-        : [];
+      // Rules that cannot be read are not "none": saving the account's list over them
+      // would lose them. The next run tries again.
+      if (!local?.success) return;
+      const localExclusions = Array.isArray(local.exclusions) ? local.exclusions : [];
 
       if (localExclusions.length > 0) {
         // Union, not "server wins": rules may have been added in the web app

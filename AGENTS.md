@@ -34,6 +34,8 @@ This document explains the DoneThat Desktop app to autonomous coding agents. It 
 - `src-main/capture.js`: capture scheduler, collects enabled inputs, routes to local processing when a local LLM is configured (local-only — no cloud fallback on failure), otherwise uploads to the cloud function.
 - `src-main/captureScreenshots.js`: screenshots capture/processing.
 - `src-main/captureWindows.js`: active window timeline + permissions.
+- `src-main/appExclusionMasking.js`: covers masked apps in screenshots; a mask that cannot be drawn drops the cycle's screenshots.
+- `src-main/maskingRules.js`: reads and writes the masking rules, encrypted with `safeStorage` (readable without a keychain). Rules that cannot be read are an error, never "none"; don't read `appExclusions` from the store directly.
 - `src-main/captureAudio.js`: rolling audio capture (chunks sent as multimodal input to LLM).
 - `src-main/processLocal.js`: local summarization path (if available).
 - `src-main/localModel/`: on-device model (provider `bundled`): pinned model info, verified download/delete (`modelManager.js`), node-llama-cpp in a `utilityProcess` (`client.js`/`worker.js`), Sentry filter for its crash dumps.

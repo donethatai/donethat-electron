@@ -22,7 +22,11 @@ const mockStoreData = { appExclusions: [] }
 jest.mock('electron-log', () => mockLog)
 jest.mock('electron-store', () => ({
   __esModule: true,
-  default: jest.fn(() => ({ get: (key) => mockStoreData[key] }))
+  default: jest.fn(() => ({
+    get: (key) => mockStoreData[key],
+    set: (key, value) => { mockStoreData[key] = value },
+    delete: (key) => { delete mockStoreData[key] }
+  }))
 }))
 jest.mock('electron', () => ({
   screen: mockScreen,
@@ -112,7 +116,6 @@ describe('app exclusion masking display matching', () => {
     expect(mockLog.warn).toHaveBeenCalledWith(
       '[app-masking] Skipping excluded window with unresolved display',
       expect.objectContaining({
-        appName: 'Slack',
         screenshotDisplayId: 'unresolved',
         skipped: 'true'
       })
@@ -311,12 +314,32 @@ describe('strict masking (throwOnError)', () => {
     await expect(maskExcludedApps(legacy, excludedApps, windowData, displayBounds)).resolves.toEqual(legacy)
   })
 
-  test('rethrows a mask failure instead of returning the unmasked image', async () => {
+  test('a mask that could not be drawn never lets the image through', async () => {
     mockApplyMaskToImage.mockRejectedValueOnce(new Error('canvas failed'))
     await expect(maskExcludedApps(screenshots, excludedApps, [slackOnDisplay1], displayBounds, strict)).rejects.toThrow('canvas failed')
 
     mockApplyMaskToImage.mockRejectedValueOnce(new Error('canvas failed'))
-    await expect(maskExcludedApps(screenshots, excludedApps, [slackOnDisplay1], displayBounds)).resolves.toEqual(screenshots)
+    await expect(maskExcludedApps(screenshots, excludedApps, [slackOnDisplay1], displayBounds)).resolves.toEqual([])
+  })
+
+  test('returns nothing when working out the mask area fails, for a merged capture too', async () => {
+    const merged = [{ imageDataUrl: 'merged-shot', displayId: null, merged: true }]
+    for (const shots of [screenshots, merged]) {
+      mockCalculateVisibleRegion.mockImplementationOnce(() => { throw new Error('bad region') })
+      await expect(maskExcludedApps(shots, excludedApps, [slackOnDisplay1], displayBounds)).resolves.toEqual([])
+    }
+  })
+
+  test('the log does not name the hidden app', async () => {
+    const unplaced = { ...slackOnDisplay1, displayId: null, screen: null }
+    const merged = [{ imageDataUrl: 'merged-shot', displayId: null, merged: true }]
+    await maskExcludedApps(screenshots, excludedApps, [slackOnDisplay1, unplaced], displayBounds)
+    await maskExcludedApps(merged, excludedApps, [slackOnDisplay1, unplaced], displayBounds)
+    const logged = JSON.stringify(Object.values(mockLog).flatMap((level) => level.mock.calls))
+    expect(logged).toContain('Applying mask')
+    expect(logged).toContain('unresolved display')
+    expect(logged).not.toContain('Slack')
+    expect(logged).not.toContain('Confidential')
   })
 })
 
@@ -352,6 +375,15 @@ describe('applyAppExclusionsToDetailedScreenshots', () => {
     mockStoreData.appExclusions = []
     await expect(applyAppExclusionsToDetailedScreenshots(screenshots, { throwOnError: true })).resolves.toEqual(screenshots)
     expect(getAllVisibleWindows).not.toHaveBeenCalled()
+  })
+
+  test.each([{}, { throwOnError: true }])('throws when the rules cannot be read, whatever the options (%j)', async (options) => {
+    delete mockStoreData.appExclusions
+    mockStoreData.appExclusionsSealed = 'broken'
+    await expect(applyAppExclusionsToDetailedScreenshots(screenshots, options)).rejects.toMatchObject({ code: 'MASKING_RULES_UNREADABLE' })
+    delete mockStoreData.appExclusionsSealed
+    require('electron-store').default.mockImplementationOnce(() => { throw new Error('settings file is locked') })
+    await expect(applyAppExclusionsToDetailedScreenshots(screenshots, options)).rejects.toMatchObject({ code: 'MASKING_RULES_UNREADABLE' })
   })
 
   test.each([

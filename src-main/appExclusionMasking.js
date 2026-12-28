@@ -2,6 +2,7 @@ const log = require('electron-log')
 const windowsCapture = require('./captureWindows')
 const { shouldExcludeWindow } = windowsCapture
 const { screen } = require('electron')
+const { loadMaskingRules, isMaskingRulesUnreadable } = require('./maskingRules')
 const { calculateVisibleRegion, applyMaskToImage } = require('./windowRegionUtils')
 
 function normalizeDisplayId(displayId) {
@@ -77,10 +78,10 @@ function failIfStrict(throwOnError, reason) {
   throw error
 }
 
+// Without the app's name: it is what the person hides, and logs go to disk and telemetry.
 function getWindowLogMeta(window, extra = {}) {
   const title = typeof window?.title === 'string' ? window.title : ''
   return {
-    appName: window?.appName || 'Unknown',
     titlePresent: title ? 'true' : 'false',
     titleLength: String(title.length),
     windowDisplayId: normalizeDisplayId(window?.displayId) || 'unresolved',
@@ -97,7 +98,7 @@ function getWindowLogMeta(window, extra = {}) {
  * @param {Array} displayBounds Array of display bounds from screen.getAllDisplays()
  * @param {{throwOnError?: boolean}} options throwOnError throws instead of returning
  *   screenshots that could not be fully masked
- * @returns {Promise<Array>} Masked screenshot entries array
+ * @returns {Promise<Array>} Masked screenshot entries array, or none when masking failed
  */
 async function maskExcludedApps(screenshots, excludedApps, windowData, displayBounds, { throwOnError = false } = {}) {
   try {
@@ -272,7 +273,7 @@ async function maskExcludedApps(screenshots, excludedApps, windowData, displayBo
   } catch (error) {
     log.error('Error masking excluded apps:', error)
     if (throwOnError) throw error
-    return normalizeScreenshotEntries(screenshots)
+    return []
   }
 }
 
@@ -283,18 +284,17 @@ async function maskExcludedApps(screenshots, excludedApps, windowData, displayBo
  * @param {{throwOnError?: boolean}} options throwOnError throws when exclusions are
  *   configured but masking failed or could not be applied, instead of returning the
  *   unmasked screenshots
- * @returns {Promise<Array>} Masked screenshot entries array (or original if no exclusions or error)
+ * @returns {Promise<Array>} Masked screenshot entries array: the original without exclusions or
+ *   window data, none when a mask could not be drawn
+ * @throws when the exclusions cannot be read, whatever the options
  */
 async function applyAppExclusionsToDetailedScreenshots(screenshots, { throwOnError = false } = {}) {
   try {
     const screenshotEntries = normalizeScreenshotEntries(screenshots)
     if (screenshotEntries.length === 0) return screenshotEntries
 
-    const { default: Store } = require('electron-store')
-    const { app } = require('electron')
-    const store = new Store({ name: 'donethat-config', cwd: app.getPath('userData') })
-    const exclusions = store.get('appExclusions') || []
-    if (!exclusions || exclusions.length === 0) return screenshotEntries
+    const exclusions = loadMaskingRules()
+    if (exclusions.length === 0) return screenshotEntries
 
     const windowData = await windowsCapture.getAllVisibleWindows()
     const displayBounds = screen.getAllDisplays()
@@ -306,7 +306,7 @@ async function applyAppExclusionsToDetailedScreenshots(screenshots, { throwOnErr
     return await maskExcludedApps(screenshotEntries, exclusions, windowData, displayBounds, { throwOnError })
   } catch (error) {
     log.error('Error applying app exclusions:', error)
-    if (throwOnError) throw error
+    if (throwOnError || isMaskingRulesUnreadable(error)) throw error
     return normalizeScreenshotEntries(screenshots)
   }
 }
@@ -314,7 +314,7 @@ async function applyAppExclusionsToDetailedScreenshots(screenshots, { throwOnErr
 /**
  * Apply app exclusions to screenshots (public API)
  * @param {Array} screenshots Array of screenshot data URLs
- * @returns {Promise<Array>} Masked screenshots array (or original if no exclusions or error)
+ * @returns {Promise<Array>} Masked screenshots array, see applyAppExclusionsToDetailedScreenshots
  */
 async function applyAppExclusions(screenshots) {
   const maskedEntries = await applyAppExclusionsToDetailedScreenshots(screenshots)
